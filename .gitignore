@@ -1,0 +1,16 @@
+node_modules
+dist
+
+.env
+.env.*
+
+!.env.example
+
+coverage
+
+# Files written by the app in development (STORAGE_DIR)
+/storage/
+
+.DS_Store
+
+load-testing/results
