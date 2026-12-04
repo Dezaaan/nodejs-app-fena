@@ -1,0 +1,262 @@
+# nodejs-app-fena
+
+A REST API built with Node.js, TypeScript, Express 5 and PostgreSQL.
+
+The API is served under `/api/v1`. It comes with accounts, sessions and roles, Redis-backed rate limits, a background job worker, file storage, load testing and a scaled Docker setup. Features are added under `src/features/`.
+
+## Requirements
+
+- Node.js 22.13 or newer
+- Docker, for the local PostgreSQL and Redis
+
+## Getting started
+
+```bash
+npm install
+cp .env.example .env   # then set JWT_SECRET to a random value
+npm run dev
+```
+
+`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, and starts the API and the background worker with reload (their logs are prefixed `[api]` and `[worker]`). The app listens on the `PORT` set in `.env`. Until a feature adds background jobs, the worker logs that it has nothing to run and stops.
+
+Stopping them with Ctrl+C leaves the containers running, so the next start is quick. `npm run services:down` stops them; the database is kept.
+
+The containers use the same ports as other projects built from this setup (5432, 6379, 6380, 8080). Stop the other project's containers before starting these.
+
+Docker must work without `sudo`: your user needs to be in the `docker` group, and `DOCKER_HOST` must not point at a socket that isn't running.
+
+To browse the database, open http://localhost:8080. Log in as `postgres` / `postgres` with the system set to PostgreSQL, the server set to `postgres` and the database set to `nodejs_app_fena`.
+
+## API
+
+| Method | Path                    | Description                                      |
+| ------ | ----------------------- | ------------------------------------------------ |
+| `GET`  | `/health`               | The process is running                           |
+| `GET`  | `/ready`                | The database is reachable (and whether Redis is) |
+| `POST` | `/api/v1/auth/register` | Create an account and start a session            |
+| `POST` | `/api/v1/auth/login`    | Start a session                                  |
+| `POST` | `/api/v1/auth/refresh`  | Get a new access token                           |
+| `POST` | `/api/v1/auth/logout`   | End the current session                          |
+| `GET`  | `/api/v1/auth/me`       | Get the logged-in user                           |
+
+Errors are returned as JSON:
+
+```json
+{ "error": { "code": "NOT_FOUND", "message": "Route GET /api/v1/unknown not found" } }
+```
+
+## Authentication
+
+Sessions use two tokens:
+
+| Token         | Lifetime   | Where it lives                                                                   |
+| ------------- | ---------- | -------------------------------------------------------------------------------- |
+| Access token  | 15 minutes | Response body. Keep it in memory and send it as `Authorization: Bearer <token>`. |
+| Refresh token | 30 days    | `httpOnly`, `Secure`, `SameSite=Strict` cookie, sent only to `/api/v1/auth`.     |
+
+Register, login and refresh return `{ user, permissions, accessToken, accessTokenExpiresIn }` and set the refresh token cookie. `GET /me` returns `{ user, permissions }`.
+
+Each refresh replaces the refresh token with a new one. If an old refresh token is used again, the token was probably copied, so the whole session is ended. Logout ends only the current session.
+
+The app deletes expired refresh tokens when it starts and then every hour. Used and logged-out tokens are kept until they expire, because they're needed to detect a copied token.
+
+Protect a feature's routes with `auth.requireAuth` in [src/routes/createRoutes.ts](src/routes/createRoutes.ts).
+
+### Using it from a frontend
+
+- Call `POST /api/v1/auth/refresh` on page load to get an access token, since memory is cleared on reload. A 401 means the user is logged out.
+- Send auth requests with `credentials: "include"` so the browser sends and stores the cookie.
+- When an access token expires (401), call refresh once and retry the request.
+- Open the frontend and API with the same hostname. `localhost` and `127.0.0.1` are different sites, and the cookie won't be sent between them.
+- In production, serve the frontend and API from the same parent domain, for example `app.example.com` and `api.example.com`. On unrelated domains, browsers treat the cookie as third-party and may block it.
+
+Auth routes reject requests whose `Origin` header doesn't match `CLIENT_ORIGIN`, and are limited to 20 requests per minute per IP.
+
+### Roles and permissions
+
+Each user has one role, `user` or `viewer`. The backend maps roles to permissions in [src/shared/auth/permissions.ts](src/shared/auth/permissions.ts) and checks them on every request with `requirePermission()`. A missing permission returns 403 `FORBIDDEN`.
+
+No permissions exist yet, so both roles have none. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
+
+New accounts get `user`. Roles can't be changed through the API, only with this command:
+
+```bash
+npm run user:set-role -- ana@example.com viewer
+```
+
+The role is stored in the access token, so a change takes effect at the user's next refresh, within 15 minutes.
+
+The frontend should use `permissions` only to show or hide actions. Check permissions, not role names, so new roles don't need frontend changes.
+
+## Background jobs
+
+Long work, such as generating a large file, runs in the worker ([src/worker.ts](src/worker.ts)), a separate process, so it never slows down requests and workers scale on their own. Jobs are kept in BullMQ on their own Redis:
+
+1. A feature creates its queue with `createJobQueue()` from [src/infrastructure/queue/jobQueue.ts](src/infrastructure/queue/jobQueue.ts). The API adds jobs to it and answers at once.
+2. `src/worker.ts` starts a worker for the queue with `startJobWorker()`, which runs the feature's processing function.
+3. A failed job is retried as its job options say. If a worker dies mid-job, another worker picks the job up within about a minute and runs it again from the start.
+
+Files the app writes go through the `FileStorage` type in [src/infrastructure/storage/fileStorage.ts](src/infrastructure/storage/fileStorage.ts). The local implementation writes to `STORAGE_DIR`, streaming the data so memory stays flat, and a file appears only once it is complete. Every API copy and worker must share that directory. On several machines, replace `createLocalFileStorage` with an S3 implementation of the same type.
+
+## Configuration
+
+| Variable                        | Required | Default         | Description                                                                  |
+| ------------------------------- | -------- | --------------- | ---------------------------------------------------------------------------- |
+| `DATABASE_URL`                  | Yes      |                 | PostgreSQL connection string                                                 |
+| `REDIS_URL`                     | Yes      |                 | Redis connection string, ending in a database number such as `/0`            |
+| `QUEUE_REDIS_URL`               | Yes      |                 | Redis for background jobs (a separate instance), ending in a database number |
+| `STORAGE_DIR`                   | No       | `storage/files` | Where files written by the app are stored; shared by every copy and worker   |
+| `WORKER_CONCURRENCY`            | No       | `2`             | Jobs one worker process runs at the same time                                |
+| `CLIENT_ORIGIN`                 | Yes      |                 | Frontend origin, allowed by CORS and the auth routes                         |
+| `JWT_SECRET`                    | Yes      |                 | Access token signing key, at least 32 characters                             |
+| `ACCESS_TOKEN_TTL_SECONDS`      | No       | `900`           | Access token lifetime                                                        |
+| `REFRESH_TOKEN_TTL_DAYS`        | No       | `30`            | Refresh token lifetime                                                       |
+| `COOKIE_SECURE`                 | No       | `true`          | Set to `false` only for local HTTP development in browsers that need it      |
+| `NODE_ENV`                      | No       | `development`   | `development`, `test` or `production`                                        |
+| `PORT`                          | No       | `4000`          | HTTP port                                                                    |
+| `TRUST_PROXY_HOPS`              | No       | `0`             | Number of reverse proxies in front of the app                                |
+| `LOG_LEVEL`                     | No       | `info`          | `debug`, `info`, `warn`, `error` or `silent`                                 |
+| `DATABASE_POOL_MAX`             | No       | `10`            | Database connections per app process                                         |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | No       | `5000`          | PostgreSQL cancels queries that run longer                                   |
+| `RATE_LIMIT_API_PER_MINUTE`     | No       | `100`           | Requests per minute per IP on `/api/v1`                                      |
+| `RATE_LIMIT_AUTH_PER_MINUTE`    | No       | `20`            | Requests per minute per IP on `/api/v1/auth`                                 |
+
+When a query hits the statement timeout, or no database connection frees up within 5 seconds, the API answers 503 `SERVICE_UNAVAILABLE` with `Retry-After: 1` instead of 500. A traffic spike then slows clients down instead of tying up the database.
+
+Behind a reverse proxy, set `TRUST_PROXY_HOPS`. Otherwise all clients share one rate limit.
+
+## Redis
+
+Redis holds state that every copy of the app must share. For now that is the rate limit counters: each request adds one to a counter for the client's IP, which expires after the one-minute window. With 4 copies behind a load balancer, a client still gets 100 requests a minute in total, not 100 per copy.
+
+Nothing in Redis is the only copy of anything, so the local container doesn't save to disk and drops the least recently used keys when it reaches 512 MB.
+
+Background jobs use a second Redis, `redis-queue` on port 6380 (`QUEUE_REDIS_URL`). Jobs must never be dropped, so it is set up the opposite way: it saves every write to disk, and when memory is full it refuses new writes instead of evicting keys. Only job queues live there. A job that can't be added within 5 seconds fails at once, so a request never waits on a Redis that is down.
+
+The app refuses to start without Redis. If Redis goes down later, requests are let through without rate limits, one error per copy is logged, and the app reconnects by itself. `/ready` reports `"redis": "down"` but stays ready: taking every copy out of the load balancer would turn a Redis outage into a full one.
+
+## Tests
+
+`npm test` runs the unit tests and needs no database.
+
+The API and integration tests delete data, so they refuse to run unless the database name ends in `_test` and neither Redis database number is `0`. Files go to a temporary directory. To set them up, create a database called `nodejs_app_fena_test` and a `.env.test` file:
+
+```bash
+NODE_ENV=test
+PORT=3001
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/nodejs_app_fena_test
+REDIS_URL=redis://localhost:6379/1
+QUEUE_REDIS_URL=redis://localhost:6380/1
+CLIENT_ORIGIN=http://localhost:5173
+LOG_LEVEL=silent
+JWT_SECRET=any-test-secret-that-is-at-least-32-characters
+```
+
+Then run:
+
+```bash
+npm run db:migrate:test
+npm run test:all
+```
+
+## Load testing
+
+Measures how the API holds up with millions of users. It uses its own database, `nodejs_app_fena_load`, so the dev and test databases stay small.
+
+```bash
+npm run load:setup                 # create the database and .env.load
+npm run load:seed                  # 5M users
+npm run load:start                 # build and start the API on port 3100
+npm run load:run -- --scenario me  # in another terminal
+```
+
+`load:seed` takes `--users`; try `--users 10000` first. It deletes existing load data, and the same count always produces the same data. Every user's password is `load-test-password` and emails are `user0@load.test`, `user1@load.test` and so on. Every tenth user is a viewer. As features are added, extend the seed with their data and `load-testing/run.ts` with their scenarios.
+
+Rows are streamed into PostgreSQL's `COPY` and the indexes are rebuilt afterwards, so memory stays flat for any size.
+
+`load:run` sends requests at a fixed rate and reports the rate it reached, latency percentiles and failures. Results are saved to `load-testing/results/`.
+
+| Option          | Default   | Description                                   |
+| --------------- | --------- | --------------------------------------------- |
+| `--scenario`    | `me`      | See the scenario table below                  |
+| `--rate`        | `2000`    | Requests per second                           |
+| `--duration`    | `30`      | Seconds, after a 5-second warmup              |
+| `--connections` | `200`     | Requests in flight at once                    |
+| `--users`       | `5000000` | Must match the `--users` used for `load:seed` |
+
+| Scenario | What it sends                                                     |
+| -------- | ----------------------------------------------------------------- |
+| `me`     | `GET /auth/me` for random users: an authenticated database read   |
+| `login`  | Logins. argon2 is slow on purpose, so use a rate like `--rate 20` |
+
+The test signs access tokens for 5,000 random users itself instead of logging them in. The load generator runs on the same machine as the API and database, so treat the numbers as a way to compare changes, not as production capacity.
+
+### Several copies of the API
+
+`docker-compose.yml` can run the API as several containers behind nginx, against the load-test database. They read `.env.load`, so run `npm run load:setup` first.
+
+```bash
+npm run scaling:up     # build and start 4 copies, nginx and a worker
+npm run load:run -- --scenario me --rate 8000 --connections 400 --url http://localhost:3200
+npm run scaling:down   # stop them
+
+docker compose --profile scaling up -d --scale api=2 api   # change the number of copies
+docker compose --profile scaling up -d --scale worker=2 worker
+```
+
+nginx sends each request to the copy with the fewest requests in progress and notices new or removed copies within 5 seconds. Each copy opens up to `DATABASE_POOL_MAX` (20) database connections, so keep copies × 20 below PostgreSQL's `max_connections` (200).
+
+## Scripts
+
+| Script                                          | Description                                         |
+| ----------------------------------------------- | --------------------------------------------------- |
+| `npm run dev`                                   | Start the containers, migrate and start with reload |
+| `npm run dev:api` / `npm run dev:worker`        | Start only the API or only the worker, with reload  |
+| `npm run services:up` / `npm run services:down` | Start or stop the containers                        |
+| `npm run services:logs`                         | Follow the container logs                           |
+| `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx             |
+| `npm run build` / `npm start`                   | Compile and run the build                           |
+| `npm run start:worker`                          | Run the built worker                                |
+| `npm run lint` / `npm run format:check`         | Check code quality                                  |
+| `npm run typecheck`                             | Check types                                         |
+| `npm run db:create-migration <name>`            | Create a migration                                  |
+| `npm run db:migrate` / `npm run db:rollback`    | Apply or undo a migration                           |
+| `npm run user:set-role -- <email> <role>`       | Change a user's role                                |
+
+## Project structure
+
+```text
+src/
+  app/             Dependency wiring
+  config/          Environment validation and app config
+  features/auth/   Users, sessions, tokens and the requireAuth middleware
+  infrastructure/  Logger, database, Redis, job queue, file storage and request context
+  routes/          API router
+  scripts/         Operator commands, such as changing a user's role
+  server/          HTTP server start and graceful shutdown
+  shared/          Errors, HTTP helpers, permissions and pagination types
+  tests/           Unit, integration and API tests
+  worker.ts        Background job worker (a separate process)
+database/migrations/
+nginx/             Load balancer config for the scaled API
+load-testing/      Data generator and load test
+```
+
+Each feature follows the same flow: route, controller, service, repository, created in its `<name>.feature.ts` and registered in [src/features/createFeatures.ts](src/features/createFeatures.ts). Controllers declare their Zod schemas through `validatedHandler`, which types the validated input.
+
+## Docker
+
+```bash
+docker build -t nodejs-app-fena .
+
+# Apply migrations
+docker run --rm -e DATABASE_URL=... nodejs-app-fena \
+  node_modules/.bin/node-pg-migrate up -m database/migrations
+
+# Change a user's role
+docker run --rm -e DATABASE_URL=... -e REDIS_URL=... -e QUEUE_REDIS_URL=... -e CLIENT_ORIGIN=... -e JWT_SECRET=... nodejs-app-fena \
+  node dist/scripts/setUserRole.js ana@example.com viewer
+
+# Start the app
+docker run -p 3000:3000 -e PORT=3000 -e DATABASE_URL=... -e REDIS_URL=... -e QUEUE_REDIS_URL=... -e CLIENT_ORIGIN=... -e JWT_SECRET=... nodejs-app-fena
+```
