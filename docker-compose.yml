@@ -1,0 +1,177 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: fena-postgres
+    # Tuned for a 12-core, 16 GB development machine running the load-test
+    # database. The defaults (128 MB shared_buffers) are sized for
+    # tiny databases.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - effective_cache_size=6GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - max_connections=200
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_parallel_maintenance_workers=4
+    # Parallel queries and index builds use shared memory; Docker's default
+    # of 64 MB is too small for them.
+    shm_size: 1gb
+    environment:
+      POSTGRES_DB: nodejs_app_fena
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - fena_postgres_data:/var/lib/postgresql/data
+    # Lets "docker compose up --wait" return only once the database accepts
+    # connections. It checks over TCP because during the first start the
+    # image runs a temporary server on the Unix socket only.
+    healthcheck:
+      # A plain string runs in a shell, like ["CMD-SHELL", "..."].
+      test: pg_isready -h 127.0.0.1 -U postgres -d nodejs_app_fena
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+
+  # Shared state for every API copy: rate limit counters now, cache later.
+  # Nothing here is the source of truth, so it is not saved to disk, and when
+  # it is full the least recently used keys are dropped.
+  redis:
+    image: redis:8
+    container_name: fena-redis
+    command:
+      - redis-server
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
+
+  # Background jobs (BullMQ). Apart from "redis" because jobs must never be
+  # dropped: when memory is full, writes fail instead of evicting keys, and
+  # every write is saved to disk so jobs survive a restart.
+  redis-queue:
+    image: redis:8
+    container_name: fena-redis-queue
+    command:
+      - redis-server
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - fena_redis_queue_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
+
+  # The API scaled out behind a load balancer, against the load-test
+  # database. Started only with the "scaling" profile:
+  #   docker compose --profile scaling up -d --build --scale api=4
+  api:
+    build: .
+    profiles: ["scaling"]
+    env_file:
+      - path: .env.load
+        required: false
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/nodejs_app_fena_load
+      REDIS_URL: redis://redis:6379/2
+      QUEUE_REDIS_URL: redis://redis-queue:6379/2
+      # nginx is the one proxy in front of the app.
+      TRUST_PROXY_HOPS: 1
+    # Shared with the worker: any copy may read a file another one wrote.
+    volumes:
+      - fena_storage_data:/app/storage/files
+    deploy:
+      replicas: 4
+    depends_on:
+      - postgres
+      - redis
+      - redis-queue
+
+  # Runs background jobs for the API copies above. Scales on its own:
+  #   docker compose --profile scaling up -d --scale worker=2 worker
+  worker:
+    build: .
+    profiles: ["scaling"]
+    command: ["node", "dist/worker.js"]
+    env_file:
+      - path: .env.load
+        required: false
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/nodejs_app_fena_load
+      REDIS_URL: redis://redis:6379/2
+      QUEUE_REDIS_URL: redis://redis-queue:6379/2
+    volumes:
+      - fena_storage_data:/app/storage/files
+    # The image's check calls the API's /health; the worker serves no HTTP.
+    healthcheck:
+      disable: true
+    depends_on:
+      - postgres
+      - redis-queue
+
+  # Spreads requests across the API copies: http://localhost:3200
+  nginx:
+    image: nginx:1.29
+    container_name: fena-nginx
+    profiles: ["scaling"]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:3200:80"
+    depends_on:
+      - api
+
+  # Database browser for local development: http://localhost:8080
+  adminer:
+    image: adminer:5
+    container_name: fena-adminer
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - postgres
+
+volumes:
+  fena_postgres_data:
+  fena_redis_queue_data:
+  # Files written by the scaled API and worker. Local development keeps
+  # them in ./storage/files instead.
+  fena_storage_data:
