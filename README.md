@@ -42,7 +42,12 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 Errors are returned as JSON:
 
 ```json
-{ "error": { "code": "NOT_FOUND", "message": "Route GET /api/v1/unknown not found" } }
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "Route GET /api/v1/unknown not found"
+  }
+}
 ```
 
 ## Authentication
