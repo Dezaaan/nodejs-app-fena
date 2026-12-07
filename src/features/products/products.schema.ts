@@ -10,7 +10,9 @@ export const productsQuerySchema = z
     pageSize: z.coerce.number().int().positive().max(100).default(20),
     search: z.string().trim().min(1).max(200).optional(),
     name: z.string().trim().min(1).max(200).optional(),
+    description: z.string().trim().min(1).max(200).optional(),
     category: z.enum(["furniture", "electronics", "none"]).optional(),
+    availability: z.enum(["in_stock", "backorder", "sold_out"]).optional(),
     sortBy: z.enum(["name", "inStock"]).optional(),
     sortOrder: z.enum(["asc", "desc"]).optional(),
   })

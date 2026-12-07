@@ -1,5 +1,5 @@
 import { BadRequestError } from "../../shared/errors/BadRequestError.js";
-import { decodeProductsCursor } from "./products.cursor.js";
+import { decodeProductsCursor, pickFilters } from "./products.cursor.js";
 import type { ProductResponseDto } from "./products.dto.js";
 import type { ProductsQuery } from "./products.schema.js";
 import type { Product, ProductsQueryOptions } from "./products.types.js";
@@ -21,7 +21,13 @@ export const mapProductToResponseDto = (
 
 const DEFAULT_SORT = { sortBy: "name", sortOrder: "asc" } as const;
 
-const FILTER_KEYS = ["search", "name", "category"] as const;
+const FILTER_KEYS = [
+  "search",
+  "name",
+  "description",
+  "category",
+  "availability",
+] as const;
 
 export const mapProductsQueryToOptions = (
   query: ProductsQuery,
@@ -31,9 +37,7 @@ export const mapProductsQueryToOptions = (
       pageSize: query.pageSize,
       sortBy: query.sortBy ?? DEFAULT_SORT.sortBy,
       sortOrder: query.sortOrder ?? DEFAULT_SORT.sortOrder,
-      ...(query.search !== undefined && { search: query.search }),
-      ...(query.name !== undefined && { name: query.name }),
-      ...(query.category !== undefined && { category: query.category }),
+      ...pickFilters(query),
       position: { kind: "page", page: query.page ?? 1 },
     };
   }
@@ -61,9 +65,7 @@ export const mapProductsQueryToOptions = (
     pageSize: query.pageSize,
     sortBy: cursor.sortBy,
     sortOrder: cursor.sortOrder,
-    ...(cursor.search !== undefined && { search: cursor.search }),
-    ...(cursor.name !== undefined && { name: cursor.name }),
-    ...(cursor.category !== undefined && { category: cursor.category }),
+    ...pickFilters(cursor),
     position: { kind: "after", value: cursor.value, id: cursor.id },
   };
 };

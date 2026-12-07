@@ -1,5 +1,5 @@
 import type { PaginatedResult } from "../../shared/pagination/pagination.types.js";
-import { cursorAfter } from "./products.cursor.js";
+import { cursorAfter, pickFilters } from "./products.cursor.js";
 import type { ProductsRepository } from "./products.repository.js";
 import type {
   Product,
@@ -13,9 +13,12 @@ export const MAX_COUNTED_PRODUCTS = 1_000;
 
 // Text searches aren't counted: matching text costs PostgreSQL more to plan
 // than to run, so a count next to the page query would double the cost of
-// every search. The category filter is an exact match and is still counted.
+// every search. Category and availability are exact matches and are still
+// counted.
 const isTextFiltered = (filters: ProductsFilters) =>
-  filters.search !== undefined || filters.name !== undefined;
+  filters.search !== undefined ||
+  filters.name !== undefined ||
+  filters.description !== undefined;
 
 export type ProductsService = {
   getProducts(options: ProductsQueryOptions): Promise<PaginatedResult<Product>>;
@@ -32,11 +35,7 @@ export const createProductsService = ({
     options: ProductsQueryOptions,
   ): Promise<PaginatedResult<Product>> => {
     const { position, pageSize } = options;
-    const filters: ProductsFilters = {
-      ...(options.search !== undefined && { search: options.search }),
-      ...(options.name !== undefined && { name: options.name }),
-      ...(options.category !== undefined && { category: options.category }),
-    };
+    const filters = pickFilters(options);
 
     const nextCursorFor = (items: Product[], hasMore: boolean) => {
       const last = items.at(-1);

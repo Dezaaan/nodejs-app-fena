@@ -18,7 +18,9 @@ const cursorSchema = z
     sortOrder: z.enum(["asc", "desc"]),
     search: z.string().optional(),
     name: z.string().optional(),
+    description: z.string().optional(),
     category: z.enum(["furniture", "electronics", "none"]).optional(),
+    availability: z.enum(["in_stock", "backorder", "sold_out"]).optional(),
     // The last product's sort value and its id, which breaks ties between
     // products with the same name or stock.
     value: z.union([z.string(), z.number().int()]),
@@ -39,6 +41,22 @@ export type ProductsCursor = ProductsSort &
     id: string;
   };
 
+// Only the filters that are set, so an unset one isn't carried as undefined.
+// Accepts a parsed query or cursor, whose unset filters are undefined.
+export const pickFilters = (filters: {
+  [Key in keyof ProductsFilters]?: ProductsFilters[Key] | undefined;
+}): ProductsFilters => ({
+  ...(filters.search !== undefined && { search: filters.search }),
+  ...(filters.name !== undefined && { name: filters.name }),
+  ...(filters.description !== undefined && {
+    description: filters.description,
+  }),
+  ...(filters.category !== undefined && { category: filters.category }),
+  ...(filters.availability !== undefined && {
+    availability: filters.availability,
+  }),
+});
+
 export const encodeProductsCursor = (cursor: ProductsCursor): string =>
   Buffer.from(JSON.stringify(cursor)).toString("base64url");
 
@@ -54,13 +72,12 @@ export const decodeProductsCursor = (text: string): ProductsCursor | null => {
       return null;
     }
 
-    const { search, name, category, ...rest } = result.data;
+    const { search, name, description, category, availability, ...rest } =
+      result.data;
 
     return {
       ...rest,
-      ...(search !== undefined && { search }),
-      ...(name !== undefined && { name }),
-      ...(category !== undefined && { category }),
+      ...pickFilters({ search, name, description, category, availability }),
     };
   } catch {
     return null;
@@ -80,9 +97,7 @@ export const cursorAfter = (
   encodeProductsCursor({
     sortBy: sort.sortBy,
     sortOrder: sort.sortOrder,
-    ...(filters.search !== undefined && { search: filters.search }),
-    ...(filters.name !== undefined && { name: filters.name }),
-    ...(filters.category !== undefined && { category: filters.category }),
+    ...pickFilters(filters),
     value: sortValueOf(product, sort.sortBy),
     id: product.id,
   });

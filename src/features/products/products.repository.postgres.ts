@@ -2,6 +2,7 @@ import type { Database } from "../../infrastructure/database/database.types.js";
 import type { ProductsRepository } from "./products.repository.js";
 import type {
   Product,
+  ProductAvailability,
   ProductCategory,
   ProductsFilters,
   ProductsQueryOptions,
@@ -47,6 +48,14 @@ const sortColumnMap = {
 const toContainsPattern = (value: string): string =>
   `%${value.replace(/[\\%_]/g, "\\$&")}%`;
 
+// The three states the table shows: stock left, still sold without stock
+// (backorder), or not sold until restocked.
+const AVAILABILITY_CONDITIONS: Record<ProductAvailability, string> = {
+  in_stock: "in_stock > 0",
+  backorder: "in_stock <= 0 AND allow_selling_when_out_of_stock",
+  sold_out: "in_stock <= 0 AND NOT allow_selling_when_out_of_stock",
+};
+
 // Builds the WHERE conditions shared by the page and count queries.
 const buildFilters = (filters: ProductsFilters) => {
   const params: unknown[] = [];
@@ -66,12 +75,22 @@ const buildFilters = (filters: ProductsFilters) => {
     conditions.push(`name ILIKE $${params.length}`);
   }
 
+  if (filters.description) {
+    params.push(toContainsPattern(filters.description));
+
+    conditions.push(`short_description ILIKE $${params.length}`);
+  }
+
   if (filters.category === "none") {
     conditions.push("category IS NULL");
   } else if (filters.category) {
     params.push(filters.category);
 
     conditions.push(`category = $${params.length}`);
+  }
+
+  if (filters.availability) {
+    conditions.push(AVAILABILITY_CONDITIONS[filters.availability]);
   }
 
   return { params, conditions };

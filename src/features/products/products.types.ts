@@ -17,6 +17,10 @@ export type Product = {
   updatedAt: Date;
 };
 
+// in_stock: stock above 0. backorder: none in stock, but may still be sold.
+// sold_out: none in stock and can't be sold.
+export type ProductAvailability = "in_stock" | "backorder" | "sold_out";
+
 export type ProductsSortField = "name" | "inStock";
 
 export type SortOrder = "asc" | "desc";
@@ -30,8 +34,10 @@ export type ProductsFilters = {
   // Matches name or short description.
   search?: string;
   name?: string;
+  description?: string;
   // "none": products without a category.
   category?: ProductCategory | "none";
+  availability?: ProductAvailability;
 };
 
 // Where a page starts: a page number, or right after a given product
