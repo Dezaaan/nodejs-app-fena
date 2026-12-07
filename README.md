@@ -17,7 +17,7 @@ cp .env.example .env   # then set JWT_SECRET to a random value
 npm run dev
 ```
 
-`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, and starts the API and the background worker with reload (their logs are prefixed `[api]` and `[worker]`). The app listens on the `PORT` set in `.env`. Until a feature adds background jobs, the worker logs that it has nothing to run and stops.
+`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, loads the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept), and starts the API and the background worker with reload (their logs are prefixed `[api]` and `[worker]`). The app listens on the `PORT` set in `.env`. Until a feature adds background jobs, the worker logs that it has nothing to run and stops.
 
 Stopping them with Ctrl+C leaves the containers running, so the next start is quick. `npm run services:down` stops them; the database is kept.
 
