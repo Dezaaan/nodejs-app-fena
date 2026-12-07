@@ -324,8 +324,82 @@ describe("Products API", () => {
       expect(idsOf(response.body)).toEqual(["p3"]);
     });
 
+    it("filters by description only, without counting", async () => {
+      const byDescription = await get("/api/v1/products?description=oak");
+      const notTheName = await get("/api/v1/products?description=headphones");
+
+      expect(idsOf(byDescription.body)).toEqual(["p1"]);
+      expect(byDescription.body.pagination).toEqual({
+        page: 1,
+        pageSize: 20,
+        nextCursor: null,
+      });
+      expect(idsOf(notTheName.body)).toEqual([]);
+    });
+
     it("rejects an unknown category", async () => {
       const response = await get("/api/v1/products?category=toys");
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    });
+  });
+
+  describe("availability", () => {
+    beforeEach(async () => {
+      await insertProducts([
+        { id: "stocked", name: "A", inStock: 3 },
+        {
+          id: "made-to-order",
+          name: "B",
+          inStock: 0,
+          allowSellingWhenOutOfStock: true,
+        },
+        {
+          id: "oversold",
+          name: "C",
+          inStock: -2,
+          allowSellingWhenOutOfStock: true,
+        },
+        { id: "gone", name: "D", inStock: 0 },
+        // Has stock, so it is in stock whatever the flag says.
+        {
+          id: "stocked-and-orderable",
+          name: "E",
+          inStock: 1,
+          allowSellingWhenOutOfStock: true,
+        },
+      ]);
+    });
+
+    it.each([
+      ["in_stock", ["stocked", "stocked-and-orderable"]],
+      ["backorder", ["made-to-order", "oversold"]],
+      ["sold_out", ["gone"]],
+    ])("finds %s products, with a total", async (availability, ids) => {
+      const response = await get(
+        `/api/v1/products?availability=${availability}`,
+      );
+
+      expect(idsOf(response.body)).toEqual(ids);
+      expect(response.body.pagination.totalItems).toBe(ids.length);
+    });
+
+    it("keeps the availability for cursor pages", async () => {
+      const first = await get(
+        "/api/v1/products?pageSize=1&availability=backorder",
+      );
+      const second = await get(
+        `/api/v1/products?pageSize=1&cursor=${encodeURIComponent(first.body.pagination.nextCursor)}`,
+      );
+
+      expect(idsOf(first.body)).toEqual(["made-to-order"]);
+      expect(idsOf(second.body)).toEqual(["oversold"]);
+      expect(second.body.pagination.nextCursor).toBeNull();
+    });
+
+    it("rejects an unknown availability", async () => {
+      const response = await get("/api/v1/products?availability=soon");
 
       expect(response.status).toBe(400);
       expect(response.body.error.code).toBe("VALIDATION_ERROR");
