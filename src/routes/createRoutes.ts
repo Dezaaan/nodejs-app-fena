@@ -1,12 +1,13 @@
 import { Router } from "express";
 import type { AppContainer } from "../app/container.types.js";
 import { createAuthRoutes } from "../features/auth/auth.routes.js";
+import { createProductsRoutes } from "../features/products/products.routes.js";
 import { createRateLimiter } from "../shared/http/createRateLimiter.js";
 import { createTrustedOriginMiddleware } from "../shared/http/trustedOriginMiddleware.js";
 
 export const createRoutes = (container: AppContainer): Router => {
   const router = Router();
-  const { auth } = container.features;
+  const { auth, products } = container.features;
 
   const authRateLimiter = createRateLimiter({
     name: "auth",
@@ -25,6 +26,11 @@ export const createRoutes = (container: AppContainer): Router => {
       authController: auth.controller,
       requireAuth: auth.requireAuth,
     }),
+  );
+
+  router.use(
+    "/products",
+    createProductsRoutes({ productsController: products.controller }),
   );
 
   return router;
