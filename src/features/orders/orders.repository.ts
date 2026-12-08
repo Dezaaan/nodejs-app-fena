@@ -1,0 +1,46 @@
+import type {
+  Coupon,
+  Customer,
+  Order,
+  OrderableProduct,
+  OrderLine,
+} from "./orders.types.js";
+
+// `lock`: inside a transaction, keep other transactions from changing the
+// rows until this one ends (SELECT ... FOR UPDATE).
+type ReadOptions = { lock?: boolean };
+
+export type OrdersStore = {
+  findCustomerByEmail(email: string): Promise<Customer | null>;
+
+  findProducts(
+    productIds: string[],
+    options?: ReadOptions,
+  ): Promise<OrderableProduct[]>;
+
+  // Codes are matched case-insensitively, among this customer's coupons only.
+  findCoupon(
+    customerId: string,
+    code: string,
+    options?: ReadOptions,
+  ): Promise<Coupon | null>;
+
+  // All of the customer's coupons, expired and used ones included, by code.
+  findCoupons(customerId: string): Promise<Coupon[]>;
+
+  insertOrder(order: Order, idempotencyKey: string | null): Promise<void>;
+
+  // Takes the ordered units out of stock.
+  reserveStock(lines: OrderLine[]): Promise<void>;
+
+  markCouponUsed(couponId: string, orderId: string): Promise<void>;
+
+  findOrderById(orderId: string): Promise<Order | null>;
+
+  findOrderIdByIdempotencyKey(key: string): Promise<string | null>;
+};
+
+export type OrdersRepository = OrdersStore & {
+  // Runs `work` in one transaction; the store it gets queries inside it.
+  transaction<T>(work: (store: OrdersStore) => Promise<T>): Promise<T>;
+};

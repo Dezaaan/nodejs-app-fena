@@ -29,15 +29,20 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 
 ## API
 
-| Method | Path                    | Description                                      |
-| ------ | ----------------------- | ------------------------------------------------ |
-| `GET`  | `/health`               | The process is running                           |
-| `GET`  | `/ready`                | The database is reachable (and whether Redis is) |
-| `POST` | `/api/v1/auth/register` | Create an account and start a session            |
-| `POST` | `/api/v1/auth/login`    | Start a session                                  |
-| `POST` | `/api/v1/auth/refresh`  | Get a new access token                           |
-| `POST` | `/api/v1/auth/logout`   | End the current session                          |
-| `GET`  | `/api/v1/auth/me`       | Get the logged-in user                           |
+| Method | Path                      | Description                                      |
+| ------ | ------------------------- | ------------------------------------------------ |
+| `GET`  | `/health`                 | The process is running                           |
+| `GET`  | `/ready`                  | The database is reachable (and whether Redis is) |
+| `POST` | `/api/v1/auth/register`   | Create an account and start a session            |
+| `POST` | `/api/v1/auth/login`      | Start a session                                  |
+| `POST` | `/api/v1/auth/refresh`    | Get a new access token                           |
+| `POST` | `/api/v1/auth/logout`     | End the current session                          |
+| `GET`  | `/api/v1/auth/me`         | Get the logged-in user                           |
+| `GET`  | `/api/v1/products`        | A page of the catalogue                          |
+| `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons   |
+| `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it    |
+| `POST` | `/api/v1/orders`          | Place an order                                   |
+| `GET`  | `/api/v1/orders/:id`      | Get an order                                     |
 
 Errors are returned as JSON:
 
@@ -49,6 +54,8 @@ Errors are returned as JSON:
   }
 }
 ```
+
+Some errors add `details`, such as which products are out of stock.
 
 ## Authentication
 
@@ -92,6 +99,53 @@ npm run user:set-role -- ana@example.com viewer
 The role is stored in the access token, so a change takes effect at the user's next refresh, within 15 minutes.
 
 The frontend should use `permissions` only to show or hide actions. Check permissions, not role names, so new roles don't need frontend changes.
+
+## Orders
+
+Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue. The customer is the one whose email is in the request:
+
+```json
+{
+  "email": "oliver.bennett@example.com",
+  "items": [{ "productId": "prod_001", "quantity": 1 }],
+  "couponCode": "WELCOME10"
+}
+```
+
+`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. An order waits 10 minutes for payment (`paymentStatus: "pending"`, `expiresAt`).
+
+Each reason an order can't be placed has its own error code:
+
+| Status | Code                           | When                                                      |
+| ------ | ------------------------------ | --------------------------------------------------------- |
+| 404    | `CUSTOMER_NOT_FOUND`           | No customer has this email                                |
+| 422    | `PRODUCT_NOT_FOUND`            | A product no longer exists (`details.productIds`)         |
+| 422    | `PRODUCT_NOT_SOLD_IN_CURRENCY` | A product has no price in the customer's currency         |
+| 409    | `INSUFFICIENT_STOCK`           | Not enough stock (`details.products`, with how many left) |
+| 422    | `COUPON_NOT_FOUND`             | The customer has no coupon with this code                 |
+| 422    | `COUPON_EXPIRED`               | The coupon has expired                                    |
+| 409    | `COUPON_ALREADY_USED`          | Another order used the coupon                             |
+| 422    | `COUPON_NOT_APPLICABLE`        | The coupon is for a category the order doesn't have       |
+
+Placing an order takes the stock and uses up the coupon in one transaction, with the product and coupon rows locked, so two orders can't both take the last unit or the same coupon. Send an `Idempotency-Key` header (a UUID per attempt): repeating the request with the same key returns the first order (`200`, `Idempotent-Replayed: true`) instead of placing another.
+
+### Business assumptions
+
+The requirements leave these open; each is a choice to confirm with the product manager.
+
+- **Currency and VAT**: the order is in the customer's `orderCurrency`, even when it differs from the delivery country's (Sean delivers to Ireland and pays in GBP). VAT is the delivery country's standard rate: 20% for GB, 23% for IE.
+- **Discounts come before VAT**: VAT is charged on the discounted price, as for an ordinary discount in the UK and Ireland.
+- **Rounding**: each line's discount and VAT are rounded half up to a whole penny or cent, and the totals are the sums of the lines, so they always match what the customer sees.
+- **Coupons**: one per order, as the brief asks for "an eligible discount coupon". Allowing several would need rules the brief doesn't give: whether percentages add up or apply one after another, which coupons combine, and a cap on the total discount. A coupon belongs to one customer, and a code only another customer holds answers `COUPON_NOT_FOUND`, so codes can't be discovered. Codes match regardless of case. A category coupon discounts only that category and is refused when the order has none of it. A coupon can be used once.
+- **Stock is taken when the order is placed**, not when it is paid, so nobody can pay for an item that has run out. Products that may be sold out of stock go below 0.
+- **Limits**: at most 99 of one product and 100 different products per order. Each product appears once; the quantity says how many.
+- **Prices are copied into the order**, with names and the VAT rate, so it reads the same after the catalogue changes.
+
+### Known limitations
+
+- Placing an order doesn't need a login, so anyone can check whether an email belongs to a customer. Only the API-wide rate limit slows this down; a real deployment needs customer authentication or a verification email.
+- Anyone with an order's id can read it. The id is a random UUID.
+- Expiring unpaid orders (and giving back their stock and coupon) comes with the payments work.
 
 ## Background jobs
 

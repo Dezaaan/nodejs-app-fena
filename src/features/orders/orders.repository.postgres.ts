@@ -1,0 +1,355 @@
+import type {
+  Database,
+  Queryable,
+} from "../../infrastructure/database/database.types.js";
+import { withTransaction } from "../../infrastructure/database/withTransaction.js";
+import type { ProductCategory } from "../products/products.types.js";
+import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
+import type {
+  Country,
+  Coupon,
+  Currency,
+  Order,
+  OrderableProduct,
+  OrderLine,
+  PaymentStatus,
+} from "./orders.types.js";
+
+// PostgreSQL returns numeric columns as strings ("12.50").
+const percentageToBasisPoints = (value: string) =>
+  Math.round(Number(value) * 100);
+
+const basisPointsToPercentage = (basisPoints: number) =>
+  (basisPoints / 100).toFixed(2);
+
+type CustomerRow = {
+  id: string;
+  email: string;
+  delivery_country: Country;
+  order_currency: Currency;
+};
+
+type ProductRow = {
+  id: string;
+  name: string;
+  in_stock: number;
+  allow_selling_when_out_of_stock: boolean;
+  category: ProductCategory | null;
+  price_gbp_minor: number | null;
+  price_eur_minor: number | null;
+};
+
+type CouponRow = {
+  id: string;
+  code: string;
+  expired: boolean;
+  discount_percentage: string;
+  category: ProductCategory | null;
+  used_by_order_id: string | null;
+};
+
+type AmountColumns = {
+  subtotal_minor: number;
+  discount_minor: number;
+  vat_minor: number;
+  total_minor: number;
+};
+
+type OrderRow = AmountColumns & {
+  id: string;
+  customer_id: string;
+  customer_email: string;
+  delivery_country: Country;
+  currency: Currency;
+  vat_rate: string;
+  coupon_code: string | null;
+  coupon_discount_percentage: string | null;
+  coupon_category: ProductCategory | null;
+  payment_status: PaymentStatus;
+  expires_at: Date;
+  created_at: Date;
+};
+
+type OrderItemRow = AmountColumns & {
+  product_id: string;
+  product_name: string;
+  product_category: ProductCategory | null;
+  unit_price_minor: number;
+  quantity: number;
+};
+
+const mapCouponRow = (row: CouponRow): Coupon => ({
+  id: row.id,
+  code: row.code,
+  expired: row.expired,
+  discountBasisPoints: percentageToBasisPoints(row.discount_percentage),
+  category: row.category,
+  usedByOrderId: row.used_by_order_id,
+});
+
+const mapItemRow = (row: OrderItemRow): OrderLine => ({
+  productId: row.product_id,
+  productName: row.product_name,
+  productCategory: row.product_category,
+  unitPriceMinor: row.unit_price_minor,
+  quantity: row.quantity,
+  subtotalMinor: row.subtotal_minor,
+  discountMinor: row.discount_minor,
+  vatMinor: row.vat_minor,
+  totalMinor: row.total_minor,
+});
+
+const mapOrderRow = (row: OrderRow, items: OrderItemRow[]): Order => ({
+  id: row.id,
+  customerId: row.customer_id,
+  customerEmail: row.customer_email,
+  deliveryCountry: row.delivery_country,
+  currency: row.currency,
+  vatBasisPoints: percentageToBasisPoints(row.vat_rate),
+  coupon:
+    row.coupon_code === null || row.coupon_discount_percentage === null
+      ? null
+      : {
+          code: row.coupon_code,
+          discountBasisPoints: percentageToBasisPoints(
+            row.coupon_discount_percentage,
+          ),
+          category: row.coupon_category,
+        },
+  lines: items.map(mapItemRow),
+  subtotalMinor: row.subtotal_minor,
+  discountMinor: row.discount_minor,
+  vatMinor: row.vat_minor,
+  totalMinor: row.total_minor,
+  paymentStatus: row.payment_status,
+  expiresAt: row.expires_at,
+  createdAt: row.created_at,
+});
+
+const createStore = (db: Queryable): OrdersStore => ({
+  findCustomerByEmail: async (email) => {
+    const result = await db.query<CustomerRow>(
+      `
+        SELECT id, email, delivery_country, order_currency
+        FROM customers
+        WHERE email = $1
+      `,
+      [email],
+    );
+    const row = result.rows[0];
+
+    return row
+      ? {
+          id: row.id,
+          email: row.email,
+          deliveryCountry: row.delivery_country,
+          orderCurrency: row.order_currency,
+        }
+      : null;
+  },
+
+  findProducts: async (productIds, { lock = false } = {}) => {
+    // Locked in id order, so two orders for the same products wait for
+    // each other instead of deadlocking.
+    const result = await db.query<ProductRow>(
+      `
+        SELECT id, name, in_stock, allow_selling_when_out_of_stock, category,
+          price_gbp_minor, price_eur_minor
+        FROM products
+        WHERE id = ANY($1::text[])
+        ORDER BY id
+        ${lock ? "FOR UPDATE" : ""}
+      `,
+      [productIds],
+    );
+
+    return result.rows.map((row): OrderableProduct => ({
+      id: row.id,
+      name: row.name,
+      inStock: row.in_stock,
+      allowSellingWhenOutOfStock: row.allow_selling_when_out_of_stock,
+      category: row.category,
+      priceGbpMinor: row.price_gbp_minor,
+      priceEurMinor: row.price_eur_minor,
+    }));
+  },
+
+  findCoupon: async (customerId, code, { lock = false } = {}) => {
+    // Codes are unique per customer exactly as stored; two that differ only
+    // in case would both match here, so the exact one wins.
+    const result = await db.query<CouponRow>(
+      `
+        SELECT id, code, expired, discount_percentage, category,
+          used_by_order_id
+        FROM discount_coupons
+        WHERE customer_id = $1 AND upper(code) = upper($2)
+        ORDER BY code = $2 DESC
+        LIMIT 1
+        ${lock ? "FOR UPDATE" : ""}
+      `,
+      [customerId, code],
+    );
+    const row = result.rows[0];
+
+    return row ? mapCouponRow(row) : null;
+  },
+
+  findCoupons: async (customerId) => {
+    const result = await db.query<CouponRow>(
+      `
+        SELECT id, code, expired, discount_percentage, category,
+          used_by_order_id
+        FROM discount_coupons
+        WHERE customer_id = $1
+        ORDER BY code
+      `,
+      [customerId],
+    );
+
+    return result.rows.map(mapCouponRow);
+  },
+
+  insertOrder: async (order, idempotencyKey) => {
+    await db.query(
+      `
+        INSERT INTO orders (
+          id, customer_id, customer_email, delivery_country, currency,
+          vat_rate, coupon_code, coupon_discount_percentage, coupon_category,
+          subtotal_minor, discount_minor, vat_minor, total_minor,
+          payment_status, expires_at, idempotency_key, created_at, updated_at
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+          $16, $17, $17
+        )
+      `,
+      [
+        order.id,
+        order.customerId,
+        order.customerEmail,
+        order.deliveryCountry,
+        order.currency,
+        basisPointsToPercentage(order.vatBasisPoints),
+        order.coupon?.code ?? null,
+        order.coupon
+          ? basisPointsToPercentage(order.coupon.discountBasisPoints)
+          : null,
+        order.coupon?.category ?? null,
+        order.subtotalMinor,
+        order.discountMinor,
+        order.vatMinor,
+        order.totalMinor,
+        order.paymentStatus,
+        order.expiresAt,
+        idempotencyKey,
+        order.createdAt,
+      ],
+    );
+
+    // One statement for every item: each column travels as an array.
+    const column = <T>(pick: (line: OrderLine) => T) => order.lines.map(pick);
+
+    await db.query(
+      `
+        INSERT INTO order_items (
+          order_id, line_number, product_id, product_name, product_category,
+          unit_price_minor, quantity,
+          subtotal_minor, discount_minor, vat_minor, total_minor
+        )
+        SELECT $1::uuid, item.*
+        FROM unnest(
+          $2::smallint[], $3::text[], $4::text[], $5::text[],
+          $6::integer[], $7::integer[],
+          $8::integer[], $9::integer[], $10::integer[], $11::integer[]
+        ) AS item
+      `,
+      [
+        order.id,
+        order.lines.map((_line, index) => index + 1),
+        column((line) => line.productId),
+        column((line) => line.productName),
+        column((line) => line.productCategory),
+        column((line) => line.unitPriceMinor),
+        column((line) => line.quantity),
+        column((line) => line.subtotalMinor),
+        column((line) => line.discountMinor),
+        column((line) => line.vatMinor),
+        column((line) => line.totalMinor),
+      ],
+    );
+  },
+
+  reserveStock: async (lines) => {
+    await db.query(
+      `
+        UPDATE products
+        SET in_stock = products.in_stock - ordered.quantity,
+          updated_at = current_timestamp
+        FROM unnest($1::text[], $2::integer[]) AS ordered(id, quantity)
+        WHERE products.id = ordered.id
+      `,
+      [lines.map((line) => line.productId), lines.map((line) => line.quantity)],
+    );
+  },
+
+  markCouponUsed: async (couponId, orderId) => {
+    await db.query(
+      `
+        UPDATE discount_coupons
+        SET used_by_order_id = $2, updated_at = current_timestamp
+        WHERE id = $1
+      `,
+      [couponId, orderId],
+    );
+  },
+
+  findOrderById: async (orderId) => {
+    const [orderResult, itemsResult] = await Promise.all([
+      db.query<OrderRow>(
+        `
+          SELECT id, customer_id, customer_email, delivery_country, currency,
+            vat_rate, coupon_code, coupon_discount_percentage, coupon_category,
+            subtotal_minor, discount_minor, vat_minor, total_minor,
+            payment_status, expires_at, created_at
+          FROM orders
+          WHERE id = $1
+        `,
+        [orderId],
+      ),
+      db.query<OrderItemRow>(
+        `
+          SELECT product_id, product_name, product_category, unit_price_minor,
+            quantity, subtotal_minor, discount_minor, vat_minor, total_minor
+          FROM order_items
+          WHERE order_id = $1
+          ORDER BY line_number
+        `,
+        [orderId],
+      ),
+    ]);
+    const row = orderResult.rows[0];
+
+    return row ? mapOrderRow(row, itemsResult.rows) : null;
+  },
+
+  findOrderIdByIdempotencyKey: async (key) => {
+    const result = await db.query<{ id: string }>(
+      "SELECT id FROM orders WHERE idempotency_key = $1",
+      [key],
+    );
+
+    return result.rows[0]?.id ?? null;
+  },
+});
+
+type Dependencies = {
+  database: Database;
+};
+
+export const createPostgresOrdersRepository = ({
+  database,
+}: Dependencies): OrdersRepository => ({
+  ...createStore(database),
+  transaction: (work) =>
+    withTransaction(database, (client) => work(createStore(client))),
+});

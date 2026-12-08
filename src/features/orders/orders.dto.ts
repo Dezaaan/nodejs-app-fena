@@ -1,0 +1,111 @@
+import type { ProductCategory } from "../products/products.types.js";
+import type { CustomerWithCoupons } from "./orders.service.js";
+import type {
+  Country,
+  Currency,
+  Order,
+  PaymentStatus,
+  PricedOrder,
+} from "./orders.types.js";
+
+// Amounts are in minor units of `currency`; percentages are plain numbers
+// (20 means 20%).
+type AmountsDto = {
+  subtotalMinor: number;
+  discountMinor: number;
+  vatMinor: number;
+  totalMinor: number;
+};
+
+export type OrderItemDto = AmountsDto & {
+  productId: string;
+  name: string;
+  category: ProductCategory | null;
+  unitPriceMinor: number;
+  quantity: number;
+};
+
+export type OrderQuoteResponseDto = AmountsDto & {
+  customer: { email: string; deliveryCountry: Country };
+  currency: Currency;
+  vatRate: number;
+  coupon: {
+    code: string;
+    discountPercentage: number;
+    category: ProductCategory | null;
+  } | null;
+  items: OrderItemDto[];
+};
+
+export type OrderResponseDto = OrderQuoteResponseDto & {
+  id: string;
+  paymentStatus: PaymentStatus;
+  expiresAt: string;
+  createdAt: string;
+};
+
+export const mapPricedOrderToDto = (
+  order: PricedOrder,
+): OrderQuoteResponseDto => ({
+  customer: {
+    email: order.customerEmail,
+    deliveryCountry: order.deliveryCountry,
+  },
+  currency: order.currency,
+  vatRate: order.vatBasisPoints / 100,
+  coupon: order.coupon && {
+    code: order.coupon.code,
+    discountPercentage: order.coupon.discountBasisPoints / 100,
+    category: order.coupon.category,
+  },
+  items: order.lines.map((line) => ({
+    productId: line.productId,
+    name: line.productName,
+    category: line.productCategory,
+    unitPriceMinor: line.unitPriceMinor,
+    quantity: line.quantity,
+    subtotalMinor: line.subtotalMinor,
+    discountMinor: line.discountMinor,
+    vatMinor: line.vatMinor,
+    totalMinor: line.totalMinor,
+  })),
+  subtotalMinor: order.subtotalMinor,
+  discountMinor: order.discountMinor,
+  vatMinor: order.vatMinor,
+  totalMinor: order.totalMinor,
+});
+
+export const mapOrderToDto = (order: Order): OrderResponseDto => ({
+  id: order.id,
+  paymentStatus: order.paymentStatus,
+  expiresAt: order.expiresAt.toISOString(),
+  createdAt: order.createdAt.toISOString(),
+  ...mapPricedOrderToDto(order),
+});
+
+// Whether a coupon is expired or used isn't sent: choosing one gets the
+// same answer as typing its code, with the reason it can't be used.
+export type CustomerLookupResponseDto = {
+  email: string;
+  deliveryCountry: Country;
+  currency: Currency;
+  coupons: {
+    code: string;
+    discountPercentage: number;
+    category: ProductCategory | null;
+  }[];
+};
+
+export const mapCustomerToDto = ({
+  customer,
+  coupons,
+}: CustomerWithCoupons): CustomerLookupResponseDto => ({
+  email: customer.email,
+  deliveryCountry: customer.deliveryCountry,
+  currency: customer.orderCurrency,
+  coupons: coupons.map((coupon) => ({
+    code: coupon.code,
+    discountPercentage: coupon.discountBasisPoints / 100,
+    category: coupon.category,
+  })),
+});
