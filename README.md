@@ -139,7 +139,7 @@ The requirements leave these open; each is a choice to confirm with the product 
 - **Coupons**: one per order, as the brief asks for "an eligible discount coupon". Allowing several would need rules the brief doesn't give: whether percentages add up or apply one after another, which coupons combine, and a cap on the total discount. A coupon belongs to one customer, and a code only another customer holds answers `COUPON_NOT_FOUND`, so codes can't be discovered. Codes match regardless of case. A category coupon discounts only that category and is refused when the order has none of it. A coupon can be used once.
 - **Stock is taken when the order is placed**, not when it is paid, so nobody can pay for an item that has run out. Products that may be sold out of stock go below 0.
 - **Limits**: at most 99 of one product and 100 different products per order. Each product appears once; the quantity says how many.
-- **Prices are copied into the order**, with names and the VAT rate, so it reads the same after the catalogue changes.
+- **Prices are copied into the order**, with names and the VAT rate, so it reads the same after the catalogue changes. The customer's email and the coupon's terms are not copied: they are read from the customer and the coupon, which orders can't change (coupons are never edited). The order's coupon must be one its customer holds.
 
 ### Known limitations
 

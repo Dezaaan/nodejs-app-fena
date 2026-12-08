@@ -295,11 +295,15 @@ describe("Orders API", () => {
     });
 
     it("reads back the same order, items in the order given", async () => {
+      // The email and the coupon's terms are read from their own tables.
       const placed = await place(
-        body([
-          { productId: "prod_008", quantity: 1 },
-          { productId: "prod_001", quantity: 1 },
-        ]),
+        body(
+          [
+            { productId: "prod_008", quantity: 1 },
+            { productId: "prod_001", quantity: 1 },
+          ],
+          { couponCode: "welcome10" },
+        ),
       );
 
       const response = await request(app).get(
@@ -308,6 +312,12 @@ describe("Orders API", () => {
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual(placed.body);
+      expect(response.body.customer.email).toBe(OLIVER);
+      expect(response.body.coupon).toEqual({
+        code: "WELCOME10",
+        discountPercentage: 10,
+        category: null,
+      });
       const items = response.body.items as Item[];
       expect(items.map((item) => item.productId)).toEqual([
         "prod_008",
