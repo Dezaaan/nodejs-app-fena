@@ -1,0 +1,419 @@
+import { randomUUID } from "node:crypto";
+import request from "supertest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { createApp } from "../../app.js";
+import { createTestContainer } from "../helpers/createTestContainer.js";
+import { resetDatabase } from "../helpers/resetDatabase.js";
+
+const container = createTestContainer();
+const app = createApp(container);
+const { database } = container.infrastructure;
+
+const OLIVER = "oliver.bennett@example.com"; // GB, pays GBP
+const SEAN = "sean.obrien@example.com"; // IE, pays GBP
+
+const seed = async () => {
+  await database.query(`
+    INSERT INTO customers (id, name, email, delivery_country, order_currency)
+    VALUES
+      ('cust_001', 'Oliver Bennett', '${OLIVER}', 'GB', 'GBP'),
+      ('cust_002', 'Aoife Murphy', 'aoife.murphy@example.com', 'IE', 'EUR'),
+      ('cust_004', 'Sean O''Brien', '${SEAN}', 'IE', 'GBP')
+  `);
+
+  await database.query(`
+    INSERT INTO discount_coupons (
+      id, customer_id, code, expired, discount_percentage, category
+    )
+    VALUES
+      ('${randomUUID()}', 'cust_001', 'WELCOME10', false, 10, NULL),
+      ('${randomUUID()}', 'cust_001', 'SUMMER20', true, 20, NULL),
+      ('${randomUUID()}', 'cust_002', 'TECH25', false, 25, 'electronics')
+  `);
+
+  await database.query(`
+    INSERT INTO products (
+      id, name, short_description, in_stock, allow_selling_when_out_of_stock,
+      category, price_gbp_minor, price_eur_minor
+    )
+    VALUES
+      ('prod_001', 'Oak Dining Table', 'Seats six.', 4, false, 'furniture', 49900, 57900),
+      ('prod_003', 'Three-Seater Sofa', 'Made to order.', 0, true, 'furniture', 89900, 104900),
+      ('prod_006', '27-inch 4K Monitor', 'IPS.', 2, false, 'electronics', 32900, 37900),
+      ('prod_008', 'Desk Lamp', 'LED.', 30, false, NULL, 2999, 3499),
+      ('prod_010', 'Bluetooth Speaker', 'Waterproof.', 8, false, 'electronics', NULL, 6999)
+  `);
+};
+
+type Item = { productId: string; quantity: number };
+
+const body = (
+  items: Item[] = [{ productId: "prod_008", quantity: 1 }],
+  extra: Record<string, unknown> = {},
+) => ({ email: OLIVER, items, ...extra });
+
+const quote = (payload: object) =>
+  request(app).post("/api/v1/orders/quote").send(payload);
+
+const place = (payload: object, idempotencyKey?: string) => {
+  const call = request(app).post("/api/v1/orders").send(payload);
+  return idempotencyKey ? call.set("Idempotency-Key", idempotencyKey) : call;
+};
+
+const stockOf = async (productId: string) =>
+  (
+    await database.query<{ in_stock: number }>(
+      "SELECT in_stock FROM products WHERE id = $1",
+      [productId],
+    )
+  ).rows[0]!.in_stock;
+
+const couponUsedBy = async (code: string) =>
+  (
+    await database.query<{ used_by_order_id: string | null }>(
+      "SELECT used_by_order_id FROM discount_coupons WHERE code = $1",
+      [code],
+    )
+  ).rows[0]!.used_by_order_id;
+
+const orderCount = async () =>
+  (await database.query<{ count: number }>("SELECT count(*)::int FROM orders"))
+    .rows[0]!.count;
+
+describe("Orders API", () => {
+  beforeAll(async () => {
+    await container.infrastructure.redis.connect();
+  });
+
+  beforeEach(async () => {
+    await resetDatabase(database);
+    await seed();
+  });
+
+  afterAll(async () => {
+    await database.close();
+    await container.infrastructure.redis.close();
+  });
+
+  describe("POST /orders/customer", () => {
+    const findCustomer = (payload: object) =>
+      request(app).post("/api/v1/orders/customer").send(payload);
+
+    it("finds the customer by email, whatever its case, with their coupons", async () => {
+      const response = await findCustomer({
+        email: " Oliver.Bennett@Example.com ",
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        email: OLIVER,
+        deliveryCountry: "GB",
+        currency: "GBP",
+        coupons: [
+          { code: "SUMMER20", discountPercentage: 20, category: null },
+          { code: "WELCOME10", discountPercentage: 10, category: null },
+        ],
+      });
+    });
+
+    it("lists no coupons for a customer who has none", async () => {
+      const response = await findCustomer({ email: SEAN });
+
+      expect(response.status).toBe(200);
+      expect(response.body.coupons).toEqual([]);
+    });
+
+    it("answers 404 for an email no customer has", async () => {
+      const response = await findCustomer({ email: "nobody@example.com" });
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("CUSTOMER_NOT_FOUND");
+    });
+
+    it("answers 400 for something that isn't an email", async () => {
+      const response = await findCustomer({ email: "oliver" });
+
+      expect(response.status).toBe(400);
+    });
+  });
+
+  describe("POST /orders/quote", () => {
+    it("prices the order for the customer's country and currency", async () => {
+      const response = await quote({
+        email: "  Sean.OBrien@Example.com ",
+        items: [{ productId: "prod_008", quantity: 2 }],
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        customer: { email: SEAN, deliveryCountry: "IE" },
+        currency: "GBP",
+        vatRate: 23,
+        coupon: null,
+        items: [
+          {
+            productId: "prod_008",
+            name: "Desk Lamp",
+            category: null,
+            unitPriceMinor: 2999,
+            quantity: 2,
+            subtotalMinor: 5998,
+            discountMinor: 0,
+            vatMinor: 1380,
+            totalMinor: 7378,
+          },
+        ],
+        subtotalMinor: 5998,
+        discountMinor: 0,
+        vatMinor: 1380,
+        totalMinor: 7378,
+      });
+    });
+
+    it("applies the customer's coupon, whatever the case of the code", async () => {
+      const response = await quote(
+        body([{ productId: "prod_001", quantity: 1 }], {
+          couponCode: "welcome10",
+        }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        coupon: { code: "WELCOME10", discountPercentage: 10, category: null },
+        subtotalMinor: 49900,
+        discountMinor: 4990,
+        vatMinor: 8982,
+        totalMinor: 53892,
+      });
+    });
+
+    it("doesn't place anything or touch the stock", async () => {
+      await quote(body([{ productId: "prod_006", quantity: 2 }]));
+
+      expect(await orderCount()).toBe(0);
+      expect(await stockOf("prod_006")).toBe(2);
+    });
+
+    it("answers 404 for an email no customer has", async () => {
+      const response = await quote({ ...body(), email: "nobody@example.com" });
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("CUSTOMER_NOT_FOUND");
+    });
+
+    it("doesn't accept another customer's coupon", async () => {
+      const response = await quote(
+        body([{ productId: "prod_006", quantity: 1 }], {
+          couponCode: "TECH25",
+        }),
+      );
+
+      expect(response.status).toBe(422);
+      expect(response.body.error.code).toBe("COUPON_NOT_FOUND");
+    });
+
+    it("rejects an expired coupon", async () => {
+      const response = await quote(body(undefined, { couponCode: "SUMMER20" }));
+
+      expect(response.status).toBe(422);
+      expect(response.body.error.code).toBe("COUPON_EXPIRED");
+    });
+
+    it("names the products the customer's currency can't pay for", async () => {
+      const response = await quote(
+        body([{ productId: "prod_010", quantity: 1 }]),
+      );
+
+      expect(response.status).toBe(422);
+      expect(response.body.error).toMatchObject({
+        code: "PRODUCT_NOT_SOLD_IN_CURRENCY",
+        details: { productIds: ["prod_010"], currency: "GBP" },
+      });
+    });
+
+    it.each([
+      ["no items", { email: OLIVER, items: [] }],
+      ["a bad email", { ...body(), email: "not-an-email" }],
+      ["a quantity of 0", body([{ productId: "prod_008", quantity: 0 }])],
+      [
+        "more than 99 of a product",
+        body([{ productId: "prod_008", quantity: 100 }]),
+      ],
+      [
+        "the same product twice",
+        body([
+          { productId: "prod_008", quantity: 1 },
+          { productId: "prod_008", quantity: 2 },
+        ]),
+      ],
+      ["unknown fields", { ...body(), discount: 50 }],
+    ])("answers 400 for %s", async (_label, payload) => {
+      const response = await quote(payload);
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    });
+  });
+
+  describe("POST /orders", () => {
+    it("places the order, takes the stock and uses up the coupon", async () => {
+      const before = Date.now();
+      const response = await place(
+        body(
+          [
+            { productId: "prod_001", quantity: 2 },
+            { productId: "prod_008", quantity: 1 },
+          ],
+          { couponCode: "WELCOME10" },
+        ),
+      );
+
+      expect(response.status).toBe(201);
+      expect(response.headers.location).toBe(
+        `/api/v1/orders/${response.body.id}`,
+      );
+      expect(response.body).toMatchObject({
+        paymentStatus: "pending",
+        currency: "GBP",
+        coupon: { code: "WELCOME10" },
+        totalMinor: 111023, // 107784 for the tables + 3239 for the lamp
+      });
+
+      // Waits 10 minutes for payment.
+      const waitMs =
+        Date.parse(response.body.expiresAt) -
+        Date.parse(response.body.createdAt);
+      expect(waitMs).toBe(10 * 60 * 1000);
+      expect(Date.parse(response.body.createdAt)).toBeGreaterThanOrEqual(
+        before - 1000,
+      );
+
+      expect(await stockOf("prod_001")).toBe(2);
+      expect(await stockOf("prod_008")).toBe(29);
+      expect(await couponUsedBy("WELCOME10")).toBe(response.body.id);
+    });
+
+    it("reads back the same order, items in the order given", async () => {
+      const placed = await place(
+        body([
+          { productId: "prod_008", quantity: 1 },
+          { productId: "prod_001", quantity: 1 },
+        ]),
+      );
+
+      const response = await request(app).get(
+        `/api/v1/orders/${placed.body.id}`,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual(placed.body);
+      const items = response.body.items as Item[];
+      expect(items.map((item) => item.productId)).toEqual([
+        "prod_008",
+        "prod_001",
+      ]);
+    });
+
+    it("uses a coupon only once", async () => {
+      const first = await place(body(undefined, { couponCode: "WELCOME10" }));
+      const second = await place(body(undefined, { couponCode: "WELCOME10" }));
+
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(409);
+      expect(second.body.error.code).toBe("COUPON_ALREADY_USED");
+    });
+
+    it("places nothing when the stock is short", async () => {
+      const response = await place(
+        body([
+          { productId: "prod_008", quantity: 1 },
+          { productId: "prod_006", quantity: 3 },
+        ]),
+      );
+
+      expect(response.status).toBe(409);
+      expect(response.body.error).toMatchObject({
+        code: "INSUFFICIENT_STOCK",
+        details: { products: [{ productId: "prod_006", available: 2 }] },
+      });
+      expect(await orderCount()).toBe(0);
+      expect(await stockOf("prod_008")).toBe(30);
+    });
+
+    it("sells a made-to-order product below zero stock", async () => {
+      const response = await place(
+        body([{ productId: "prod_003", quantity: 3 }]),
+      );
+
+      expect(response.status).toBe(201);
+      expect(await stockOf("prod_003")).toBe(-3);
+    });
+
+    it("lets only one of two orders take the last units", async () => {
+      const lastTwo = body([{ productId: "prod_006", quantity: 2 }]);
+
+      const responses = await Promise.all([
+        place(lastTwo),
+        place({ ...lastTwo, email: SEAN }),
+      ]);
+
+      expect(responses.map((response) => response.status).sort()).toEqual([
+        201, 409,
+      ]);
+      expect(await stockOf("prod_006")).toBe(0);
+      expect(await orderCount()).toBe(1);
+    });
+
+    it("returns the first order when an attempt is repeated", async () => {
+      const key = randomUUID();
+
+      const first = await place(body(), key);
+      const again = await place(body(), key);
+
+      expect(first.status).toBe(201);
+      expect(again.status).toBe(200);
+      expect(again.headers["idempotent-replayed"]).toBe("true");
+      expect(again.body).toEqual(first.body);
+      expect(await orderCount()).toBe(1);
+      expect(await stockOf("prod_008")).toBe(29);
+    });
+
+    it("places one order when the same attempt arrives twice at once", async () => {
+      const key = randomUUID();
+
+      const responses = await Promise.all([
+        place(body(), key),
+        place(body(), key),
+      ]);
+
+      expect(responses.map((response) => response.status).sort()).toEqual([
+        200, 201,
+      ]);
+      expect(responses[0].body.id).toBe(responses[1].body.id);
+      expect(await orderCount()).toBe(1);
+      expect(await stockOf("prod_008")).toBe(29);
+    });
+
+    it("rejects an idempotency key that isn't a UUID", async () => {
+      const response = await place(body(), "abc");
+
+      expect(response.status).toBe(400);
+    });
+  });
+
+  describe("GET /orders/:orderId", () => {
+    it("answers 404 for an unknown order", async () => {
+      const response = await request(app).get(`/api/v1/orders/${randomUUID()}`);
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
+    });
+
+    it("answers 400 for an id that isn't a UUID", async () => {
+      const response = await request(app).get("/api/v1/orders/abc");
+
+      expect(response.status).toBe(400);
+    });
+  });
+});
