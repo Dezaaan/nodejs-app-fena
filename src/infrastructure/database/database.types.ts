@@ -12,3 +12,7 @@ export type Database = {
 
   close(): Promise<void>;
 };
+
+// Anything that runs a query: the pool, or one connection inside a
+// transaction (see withTransaction).
+export type Queryable = Pick<Database, "query">;
