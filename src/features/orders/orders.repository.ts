@@ -5,8 +5,10 @@ import type {
   Order,
   OrderableProduct,
   OrderLine,
+  OrderPaymentState,
   OrdersListQuery,
   OrdersPage,
+  PaymentStatus,
 } from "./orders.types.js";
 
 // `lock`: inside a transaction, keep other transactions from changing the
@@ -40,6 +42,17 @@ export type OrdersStore = {
 
   // Saves an attempt for the payments worker to carry out (the outbox).
   insertPaymentAttempt(attempt: PaymentAttempt): Promise<void>;
+
+  // With `lock`, nothing else changes the order until the transaction ends.
+  findOrderPaymentState(
+    orderId: string,
+    options?: ReadOptions,
+  ): Promise<OrderPaymentState | null>;
+
+  setPaymentStatus(
+    orderId: string,
+    paymentStatus: PaymentStatus,
+  ): Promise<void>;
 
   findOrderById(orderId: string): Promise<Order | null>;
 

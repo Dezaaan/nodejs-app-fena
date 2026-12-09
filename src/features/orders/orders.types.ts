@@ -114,6 +114,12 @@ export type Order = PricedOrder & {
   payments: PaymentAttempt[];
 };
 
+// What deciding whether an order may be paid for needs.
+export type OrderPaymentState = Pick<
+  Order,
+  "id" | "status" | "paymentStatus" | "totalMinor" | "expiresAt"
+>;
+
 export type OrdersListQuery = {
   // 1-based.
   page: number;

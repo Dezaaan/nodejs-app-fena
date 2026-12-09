@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { PaymentsProducer } from "../payments/payments.producer.js";
 import type { PaymentAttempt } from "../payments/payments.types.js";
-import { customerNotFound, orderNotFound } from "./orders.errors.js";
+import {
+  customerNotFound,
+  orderAlreadyPaid,
+  orderExpired,
+  orderNotFound,
+  paymentInProgress,
+} from "./orders.errors.js";
 import { priceOrder } from "./orders.pricing.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
 import type {
@@ -53,6 +59,11 @@ export type OrdersService = {
   place(input: OrderInput, idempotencyKey?: string): Promise<PlaceOrderResult>;
 
   getOrder(orderId: string): Promise<Order>;
+
+  // Asks for another charge of an order whose payment was declined (or
+  // never asked for), while it still waits for payment. Answers with the
+  // order, its payment processing again.
+  retryPayment(orderId: string): Promise<Order>;
 
   // Every customer's orders, newest first, one page at a time.
   listOrders(query: OrdersListQuery): Promise<OrdersPage>;
@@ -222,6 +233,35 @@ export const createOrdersService = ({
     return { order, created: true };
   };
 
+  const retryPayment = async (orderId: string): Promise<Order> => {
+    // The order is locked, so two retries at once can't both charge it;
+    // the second waits, then finds the first one's payment in progress.
+    const attempt = await ordersRepository.transaction(async (store) => {
+      const order = await store.findOrderPaymentState(orderId, { lock: true });
+
+      if (!order) throw orderNotFound();
+      if (order.status === "completed") throw orderAlreadyPaid();
+      // Past its time, even if the expiry job hasn't reached it yet.
+      if (order.status === "abandoned" || order.expiresAt <= now()) {
+        throw orderExpired();
+      }
+      if (order.paymentStatus === "processing") throw paymentInProgress();
+
+      const charge = newCharge(order.id, order.totalMinor, now());
+
+      await store.insertPaymentAttempt(charge);
+      await store.setPaymentStatus(order.id, "processing");
+
+      return charge;
+    });
+
+    logger.info("Payment retried", { orderId, attemptId: attempt.id });
+
+    await paymentsProducer.send(attempt.id);
+
+    return getOrder(orderId);
+  };
+
   const findCustomer = async (email: string): Promise<CustomerWithCoupons> => {
     const customer = await ordersRepository.findCustomerByEmail(email);
 
@@ -241,6 +281,7 @@ export const createOrdersService = ({
       (await price(ordersRepository, input, false)).priced,
     place,
     getOrder,
+    retryPayment,
     listOrders: (query) => ordersRepository.listOrders(query),
   };
 };

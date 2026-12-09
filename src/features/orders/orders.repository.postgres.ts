@@ -373,6 +373,46 @@ const createStore = (db: Queryable): OrdersStore => ({
 
   insertPaymentAttempt: (attempt) => insertPaymentAttempt(db, attempt),
 
+  findOrderPaymentState: async (orderId, { lock = false } = {}) => {
+    const result = await db.query<{
+      id: string;
+      status: OrderStatus;
+      payment_status: PaymentStatus;
+      total_minor: number;
+      expires_at: Date;
+    }>(
+      `
+        SELECT id, status, payment_status, total_minor, expires_at
+        FROM orders
+        WHERE id = $1
+        ${lock ? "FOR UPDATE" : ""}
+      `,
+      [orderId],
+    );
+    const row = result.rows[0];
+
+    return row
+      ? {
+          id: row.id,
+          status: row.status,
+          paymentStatus: row.payment_status,
+          totalMinor: row.total_minor,
+          expiresAt: row.expires_at,
+        }
+      : null;
+  },
+
+  setPaymentStatus: async (orderId, paymentStatus) => {
+    await db.query(
+      `
+        UPDATE orders
+        SET payment_status = $2, updated_at = current_timestamp
+        WHERE id = $1
+      `,
+      [orderId, paymentStatus],
+    );
+  },
+
   findOrderById: async (orderId) => {
     const [orderResult, itemsResult, payments] = await Promise.all([
       db.query<OrderRow>(
