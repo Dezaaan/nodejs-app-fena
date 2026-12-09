@@ -7,6 +7,7 @@ import type {
   OrderListItem,
   OrdersListQuery,
   OrdersPage,
+  OrderStatus,
   PaymentStatus,
   PricedOrder,
 } from "./orders.types.js";
@@ -42,6 +43,7 @@ export type OrderQuoteResponseDto = AmountsDto & {
 
 export type OrderResponseDto = OrderQuoteResponseDto & {
   id: string;
+  status: OrderStatus;
   paymentStatus: PaymentStatus;
   expiresAt: string;
   createdAt: string;
@@ -80,6 +82,7 @@ export const mapPricedOrderToDto = (
 
 export const mapOrderToDto = (order: Order): OrderResponseDto => ({
   id: order.id,
+  status: order.status,
   paymentStatus: order.paymentStatus,
   expiresAt: order.expiresAt.toISOString(),
   createdAt: order.createdAt.toISOString(),
@@ -121,6 +124,7 @@ export type OrderListItemDto = {
   itemCount: number;
   discountMinor: number;
   totalMinor: number;
+  status: OrderStatus;
   paymentStatus: PaymentStatus;
   expiresAt: string;
   createdAt: string;
@@ -144,6 +148,7 @@ const mapOrderListItemToDto = (item: OrderListItem): OrderListItemDto => ({
   itemCount: item.itemCount,
   discountMinor: item.discountMinor,
   totalMinor: item.totalMinor,
+  status: item.status,
   paymentStatus: item.paymentStatus,
   expiresAt: item.expiresAt.toISOString(),
   createdAt: item.createdAt.toISOString(),

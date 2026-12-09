@@ -113,7 +113,7 @@ Customers order without logging in (customer authentication is outside this proj
 }
 ```
 
-`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. An order waits 10 minutes for payment (`paymentStatus: "pending"`, `expiresAt`).
+`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. An order waits 10 minutes for payment (`status: "pending"`, `expiresAt`).
 
 Each reason an order can't be placed has its own error code:
 
@@ -130,7 +130,7 @@ Each reason an order can't be placed has its own error code:
 
 Placing an order takes the stock and uses up the coupon in one transaction, with the product and coupon rows locked, so two orders can't both take the last unit or the same coupon. Send an `Idempotency-Key` header (a UUID per attempt): repeating the request with the same key returns the first order (`200`, `Idempotent-Replayed: true`) instead of placing another.
 
-`GET /orders` lists orders newest first, without their items: each has its customer's email, how many units it holds, the coupon code, discount, total and payment status. `?page` and `?pageSize` (up to 100) page it, with a total; `?customer` matches part of the email, in any case; `?paymentStatus` keeps one status. `GET /orders/:id` has the items.
+`GET /orders` lists orders newest first, without their items: each has its customer's email, how many units it holds, the coupon code, discount, total and its order and payment statuses. `?page` and `?pageSize` (up to 100) page it, with a total; `?customer` matches part of the email, in any case; `?status` and `?paymentStatus` keep one status each. `GET /orders/:id` has the items.
 
 ### Business assumptions
 

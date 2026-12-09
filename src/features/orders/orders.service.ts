@@ -139,6 +139,7 @@ export const createOrdersService = ({
         const placed: Order = {
           ...priced,
           id: randomUUID(),
+          status: "pending",
           paymentStatus: "pending",
           createdAt,
           expiresAt: new Date(createdAt.getTime() + PAYMENT_WINDOW_MS),
