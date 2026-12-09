@@ -4,7 +4,8 @@
 // To add a permission, list it in PERMISSIONS, give it to the roles that may
 // use it, and guard its routes with requirePermission().
 //
-// orders.view: the list of every customer's orders.
+// orders.view: the list of every customer's orders. Not checked while that
+// list is public (the assessment has no login).
 
 export const ROLES = ["user", "viewer"] as const;
 

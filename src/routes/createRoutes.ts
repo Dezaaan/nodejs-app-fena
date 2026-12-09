@@ -36,10 +36,7 @@ export const createRoutes = (container: AppContainer): Router => {
 
   router.use(
     "/orders",
-    createOrdersRoutes({
-      ordersController: orders.controller,
-      requireAuth: auth.requireAuth,
-    }),
+    createOrdersRoutes({ ordersController: orders.controller }),
   );
 
   return router;

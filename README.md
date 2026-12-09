@@ -29,21 +29,21 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 
 ## API
 
-| Method | Path                      | Description                                       |
-| ------ | ------------------------- | ------------------------------------------------- |
-| `GET`  | `/health`                 | The process is running                            |
-| `GET`  | `/ready`                  | The database is reachable (and whether Redis is)  |
-| `POST` | `/api/v1/auth/register`   | Create an account and start a session             |
-| `POST` | `/api/v1/auth/login`      | Start a session                                   |
-| `POST` | `/api/v1/auth/refresh`    | Get a new access token                            |
-| `POST` | `/api/v1/auth/logout`     | End the current session                           |
-| `GET`  | `/api/v1/auth/me`         | Get the logged-in user                            |
-| `GET`  | `/api/v1/products`        | A page of the catalogue                           |
-| `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons    |
-| `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it     |
-| `POST` | `/api/v1/orders`          | Place an order                                    |
-| `GET`  | `/api/v1/orders`          | A page of every customer's orders (`orders.view`) |
-| `GET`  | `/api/v1/orders/:id`      | Get an order                                      |
+| Method | Path                      | Description                                      |
+| ------ | ------------------------- | ------------------------------------------------ |
+| `GET`  | `/health`                 | The process is running                           |
+| `GET`  | `/ready`                  | The database is reachable (and whether Redis is) |
+| `POST` | `/api/v1/auth/register`   | Create an account and start a session            |
+| `POST` | `/api/v1/auth/login`      | Start a session                                  |
+| `POST` | `/api/v1/auth/refresh`    | Get a new access token                           |
+| `POST` | `/api/v1/auth/logout`     | End the current session                          |
+| `GET`  | `/api/v1/auth/me`         | Get the logged-in user                           |
+| `GET`  | `/api/v1/products`        | A page of the catalogue                          |
+| `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons   |
+| `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it    |
+| `POST` | `/api/v1/orders`          | Place an order                                   |
+| `GET`  | `/api/v1/orders`          | A page of every customer's orders                |
+| `GET`  | `/api/v1/orders/:id`      | Get an order                                     |
 
 Errors are returned as JSON:
 
@@ -89,7 +89,7 @@ Auth routes reject requests whose `Origin` header doesn't match `CLIENT_ORIGIN`,
 
 Each user has one role, `user` or `viewer`. The backend maps roles to permissions in [src/shared/auth/permissions.ts](src/shared/auth/permissions.ts) and checks them on every request with `requirePermission()`. A missing permission returns 403 `FORBIDDEN`.
 
-Both roles have `orders.view`, which lists every customer's orders. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
+Both roles have `orders.view`. No route checks it while the orders list is public. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
 
 New accounts get `user`. Roles can't be changed through the API, only with this command:
 
@@ -103,7 +103,7 @@ The frontend should use `permissions` only to show or hide actions. Check permis
 
 ## Orders
 
-Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue, except the list of every order, which needs a logged-in user with `orders.view`. The customer is the one whose email is in the request:
+Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue. The list of every order is public too: the assessment has no login. The customer is the one whose email is in the request:
 
 ```json
 {
