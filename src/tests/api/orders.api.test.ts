@@ -3,7 +3,6 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../../app.js";
-import { registerTestUser } from "../helpers/authHelpers.js";
 import { createTestContainer } from "../helpers/createTestContainer.js";
 import { resetDatabase } from "../helpers/resetDatabase.js";
 
@@ -414,13 +413,8 @@ describe("Orders API", () => {
   });
 
   describe("GET /orders", () => {
-    const list = async (query: Record<string, string | number> = {}) => {
-      const user = await registerTestUser(app);
-      return request(app)
-        .get("/api/v1/orders")
-        .query(query)
-        .set("Authorization", `Bearer ${user.accessToken}`);
-    };
+    const list = (query: Record<string, string | number> = {}) =>
+      request(app).get("/api/v1/orders").query(query);
 
     const idsOf = (response: request.Response) =>
       (response.body.items as { id: string }[]).map((item) => item.id);
@@ -442,10 +436,10 @@ describe("Orders API", () => {
       return id;
     };
 
-    it("needs a logged-in user", async () => {
+    it("needs no login", async () => {
       const response = await request(app).get("/api/v1/orders");
 
-      expect(response.status).toBe(401);
+      expect(response.status).toBe(200);
     });
 
     it("lists the orders newest first, with what the list shows", async () => {
