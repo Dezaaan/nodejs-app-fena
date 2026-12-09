@@ -17,7 +17,7 @@ cp .env.example .env   # then set JWT_SECRET to a random value
 npm run dev
 ```
 
-`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, loads the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept), and starts the API and the background worker with reload (their logs are prefixed `[api]` and `[worker]`). The app listens on the `PORT` set in `.env`. Until a feature adds background jobs, the worker logs that it has nothing to run and stops.
+`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, loads the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept), and starts the API and a payments worker with reload (their logs are prefixed `[api]` and `[payments]`). The app listens on the `PORT` set in `.env`.
 
 Stopping them with Ctrl+C leaves the containers running, so the next start is quick. `npm run services:down` stops them; the database is kept.
 
@@ -29,21 +29,22 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 
 ## API
 
-| Method | Path                      | Description                                      |
-| ------ | ------------------------- | ------------------------------------------------ |
-| `GET`  | `/health`                 | The process is running                           |
-| `GET`  | `/ready`                  | The database is reachable (and whether Redis is) |
-| `POST` | `/api/v1/auth/register`   | Create an account and start a session            |
-| `POST` | `/api/v1/auth/login`      | Start a session                                  |
-| `POST` | `/api/v1/auth/refresh`    | Get a new access token                           |
-| `POST` | `/api/v1/auth/logout`     | End the current session                          |
-| `GET`  | `/api/v1/auth/me`         | Get the logged-in user                           |
-| `GET`  | `/api/v1/products`        | A page of the catalogue                          |
-| `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons   |
-| `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it    |
-| `POST` | `/api/v1/orders`          | Place an order                                   |
-| `GET`  | `/api/v1/orders`          | A page of every customer's orders                |
-| `GET`  | `/api/v1/orders/:id`      | Get an order                                     |
+| Method | Path                          | Description                                       |
+| ------ | ----------------------------- | ------------------------------------------------- |
+| `GET`  | `/health`                     | The process is running                            |
+| `GET`  | `/ready`                      | The database is reachable (and whether Redis is)  |
+| `POST` | `/api/v1/auth/register`       | Create an account and start a session             |
+| `POST` | `/api/v1/auth/login`          | Start a session                                   |
+| `POST` | `/api/v1/auth/refresh`        | Get a new access token                            |
+| `POST` | `/api/v1/auth/logout`         | End the current session                           |
+| `GET`  | `/api/v1/auth/me`             | Get the logged-in user                            |
+| `GET`  | `/api/v1/products`            | A page of the catalogue                           |
+| `POST` | `/api/v1/orders/customer`     | Find the customer by email, with their coupons    |
+| `POST` | `/api/v1/orders/quote`        | Price an order for review, without placing it     |
+| `POST` | `/api/v1/orders`              | Place an order and ask for its payment            |
+| `GET`  | `/api/v1/orders`              | A page of every customer's orders                 |
+| `GET`  | `/api/v1/orders/:id`          | Get an order, with its payment attempts           |
+| `POST` | `/api/v1/orders/:id/payments` | Pay again for an order whose payment was declined |
 
 Errors are returned as JSON:
 
@@ -113,7 +114,7 @@ Customers order without logging in (customer authentication is outside this proj
 }
 ```
 
-`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. An order waits 10 minutes for payment (`status: "pending"`, `expiresAt`).
+`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. Placing it also asks for its payment, which is taken in the background (see [Payments](#payments)): the order comes back at once with `status: "pending"` and `paymentStatus: "processing"`, and waits 10 minutes (`expiresAt`) to be paid.
 
 Each reason an order can't be placed has its own error code:
 
@@ -148,11 +149,42 @@ The requirements leave these open; each is a choice to confirm with the product 
 
 - Placing an order doesn't need a login, so anyone can check whether an email belongs to a customer. Only the API-wide rate limit slows this down; a real deployment needs customer authentication or a verification email.
 - Anyone with an order's id can read it. The id is a random UUID.
-- Expiring unpaid orders (and giving back their stock and coupon) comes with the payments work.
+- Not built yet: expiring unpaid orders (giving back their stock and coupon), the outbox relay and the redrive job, and refunds. Until they are, a payment that couldn't be queued, or went to the dead-letter queue, stays `processing`.
+
+## Payments
+
+Placing an order and paying for it are one click for the customer ("Place and Pay"), but two steps here. The API saves the order and answers at once; a payments worker, a separate process, takes the money. A slow or unreachable payment provider never holds up a request, and payments scale apart from the API.
+
+1. `POST /orders` saves the order with a **payment attempt**: a row in `payment_attempts` for a charge of the total, `requested`. Both are written in one transaction, so an order is never placed without its payment being asked for. That row is the outbox for the payments queue.
+2. Once committed, the API adds the attempt to the `payments` queue, with the attempt's id as the job id. If the queue can't be reached, the order is still placed, and the outbox relay will queue the attempt from its row.
+3. A payments worker claims the attempt (`processing`) and asks the provider to charge, with the attempt's id as the **idempotency key**.
+4. The answer and the order's new status are saved in one transaction:
+   - charged: the attempt is `succeeded`; the order is `completed`, `paid`;
+   - declined: the attempt is `failed`, with the reason; the order stays `pending`, its payment `failed`.
+
+`GET /orders/:id` lists the order's attempts under `payments`, with why a declined one failed, so the order's page can follow the payment by asking again every few seconds.
+
+A declined payment is an answer, so it is never retried by itself. The customer pays again with `POST /orders/:id/payments`: a new attempt, saved and queued like the first, answered with `202` and the order. The order is locked meanwhile, so two retries at once charge once. It answers `409` when there is nothing to pay:
+
+| Code                  | When                                                                 |
+| --------------------- | -------------------------------------------------------------------- |
+| `ORDER_ALREADY_PAID`  | The order has been paid                                              |
+| `ORDER_EXPIRED`       | The order's 10 minutes are up, even if the expiry job hasn't run yet |
+| `PAYMENT_IN_PROGRESS` | An attempt is still waiting for the provider's answer                |
+
+An order a coupon makes free (total 0) is paid as soon as it is placed, with nothing to charge.
+
+**When something fails:**
+
+- Every step happens once, whatever runs twice. The job id is the attempt's id, so the same attempt is queued once. The provider charges once per idempotency key. The worker records an answer only for an attempt still `processing`, and changes only an order still waiting for that payment. A worker that dies mid-job is replaced, and the job runs again safely.
+- A provider that gives no answer (down, timed out) is asked again with the same key, 5 tries over about 30 seconds. Then the attempt is marked `dead`, with the last error, and the job goes to the `payments-dead-letter` queue. The order's payment stays `processing`: the provider may have charged. The redrive job sends it again once the provider is back.
+- A charge that arrives after the order expired leaves the order `abandoned`; that charge is to be refunded.
+
+The provider is simulated ([src/features/payments/simulatedPaymentProvider.ts](src/features/payments/simulatedPaymentProvider.ts)), behind the `PaymentProvider` type a real one would implement. It answers after 0.5 to 2 seconds and declines 15% of charges (`PAYMENT_FAILURE_RATE`), with a reason such as "Insufficient funds". The answer is worked out from the idempotency key, so asking again with the same key gives the same answer from any worker.
 
 ## Background jobs
 
-Long work, such as generating a large file, runs in the worker ([src/worker.ts](src/worker.ts)), a separate process, so it never slows down requests and workers scale on their own. Jobs are kept in BullMQ on their own Redis:
+Work that can wait, such as taking a payment, runs in workers ([src/worker.ts](src/worker.ts)), separate processes, so it never slows down requests. Each queue has its own consumer, and a worker process runs the queues named when it starts (`node dist/worker.js payments`; with none, every queue), so each queue's workers scale on their own. Jobs are kept in BullMQ on their own Redis:
 
 1. A feature creates its queue with `createJobQueue()` from [src/infrastructure/queue/jobQueue.ts](src/infrastructure/queue/jobQueue.ts). The API adds jobs to it and answers at once.
 2. `src/worker.ts` starts a worker for the queue with `startJobWorker()`, which runs the feature's processing function.
@@ -277,38 +309,42 @@ nginx sends each request to the copy with the fewest requests in progress and no
 
 ## Scripts
 
-| Script                                          | Description                                         |
-| ----------------------------------------------- | --------------------------------------------------- |
-| `npm run dev`                                   | Start the containers, migrate and start with reload |
-| `npm run dev:api` / `npm run dev:worker`        | Start only the API or only the worker, with reload  |
-| `npm run services:up` / `npm run services:down` | Start or stop the containers                        |
-| `npm run services:logs`                         | Follow the container logs                           |
-| `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx             |
-| `npm run build` / `npm start`                   | Compile and run the build                           |
-| `npm run start:worker`                          | Run the built worker                                |
-| `npm run lint` / `npm run format:check`         | Check code quality                                  |
-| `npm run typecheck`                             | Check types                                         |
-| `npm run db:create-migration <name>`            | Create a migration                                  |
-| `npm run db:migrate` / `npm run db:rollback`    | Apply or undo a migration                           |
-| `npm run user:set-role -- <email> <role>`       | Change a user's role                                |
+| Script                                          | Description                                          |
+| ----------------------------------------------- | ---------------------------------------------------- |
+| `npm run dev`                                   | Start the containers, migrate and start with reload  |
+| `npm run dev:api` / `npm run dev:payments`      | Start only the API or a payments worker, with reload |
+| `npm run dev:worker`                            | Start one worker for every queue, with reload        |
+| `npm run services:up` / `npm run services:down` | Start or stop the containers                         |
+| `npm run services:logs`                         | Follow the container logs                            |
+| `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx              |
+| `npm run build` / `npm start`                   | Compile and run the build                            |
+| `npm run start:worker`                          | Run the built worker, for every queue                |
+| `npm run lint` / `npm run format:check`         | Check code quality                                   |
+| `npm run typecheck`                             | Check types                                          |
+| `npm run db:create-migration <name>`            | Create a migration                                   |
+| `npm run db:migrate` / `npm run db:rollback`    | Apply or undo a migration                            |
+| `npm run user:set-role -- <email> <role>`       | Change a user's role                                 |
 
 ## Project structure
 
 ```text
 src/
-  app/             Dependency wiring
-  config/          Environment validation and app config
-  features/auth/   Users, sessions, tokens and the requireAuth middleware
-  infrastructure/  Logger, database, Redis, job queue, file storage and request context
-  routes/          API router
-  scripts/         Operator commands, such as changing a user's role
-  server/          HTTP server start and graceful shutdown
-  shared/          Errors, HTTP helpers, permissions and pagination types
-  tests/           Unit, integration and API tests
-  worker.ts        Background job worker (a separate process)
+  app/                Dependency wiring
+  config/             Environment validation and app config
+  features/auth/      Users, sessions, tokens and the requireAuth middleware
+  features/products/  The catalogue
+  features/orders/    Pricing, placing orders and asking for their payment
+  features/payments/  Payment provider, payments queue, producer and consumer
+  infrastructure/     Logger, database, Redis, job queue, file storage and request context
+  routes/             API router
+  scripts/            Operator commands, such as changing a user's role
+  server/             HTTP server start and graceful shutdown
+  shared/             Errors, HTTP helpers, permissions and pagination types
+  tests/              Unit, integration and API tests
+  worker.ts           Background job worker (a separate process)
 database/migrations/
-nginx/             Load balancer config for the scaled API
-load-testing/      Data generator and load test
+nginx/                Load balancer config for the scaled API
+load-testing/         Data generator and load test
 ```
 
 Each feature follows the same flow: route, controller, service, repository, created in its `<name>.feature.ts` and registered in [src/features/createFeatures.ts](src/features/createFeatures.ts). Controllers declare their Zod schemas through `validatedHandler`, which types the validated input.
