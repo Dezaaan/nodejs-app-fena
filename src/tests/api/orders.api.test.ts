@@ -618,4 +618,122 @@ describe("Orders API", () => {
       expect(response.status).toBe(400);
     });
   });
+
+  describe("POST /orders/:orderId/payments", () => {
+    const retry = (orderId: string) =>
+      request(app).post(`/api/v1/orders/${orderId}/payments`);
+
+    // Places an order and has its charge declined, as the worker would.
+    const placeDeclined = async (): Promise<string> => {
+      const placed = await place(body());
+      const orderId = placed.body.id as string;
+      await database.query(
+        `UPDATE payment_attempts
+         SET status = 'failed', failure_reason = 'Card declined',
+           completed_at = now()
+         WHERE order_id = $1`,
+        [orderId],
+      );
+      await database.query(
+        "UPDATE orders SET payment_status = 'failed' WHERE id = $1",
+        [orderId],
+      );
+      await paymentsQueue.obliterate({ force: true });
+      return orderId;
+    };
+
+    it("asks for another charge of a declined order, and queues it", async () => {
+      const orderId = await placeDeclined();
+
+      const response = await retry(orderId);
+
+      expect(response.status).toBe(202);
+      expect(response.headers.location).toBe(`/api/v1/orders/${orderId}`);
+      expect(response.body).toMatchObject({
+        id: orderId,
+        status: "pending",
+        paymentStatus: "processing",
+      });
+      const payments = response.body.payments as {
+        id: string;
+        status: string;
+        failureReason: string | null;
+        amountMinor: number;
+      }[];
+      expect(payments).toMatchObject([
+        { status: "failed", failureReason: "Card declined" },
+        { status: "requested", failureReason: null, amountMinor: 3599 },
+      ]);
+      expect(await queuedAttemptIds()).toEqual([payments[1]!.id]);
+    });
+
+    it("answers 409 while a payment is in progress", async () => {
+      const placed = await place(body());
+
+      const response = await retry(placed.body.id);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("PAYMENT_IN_PROGRESS");
+    });
+
+    it("lets one of two retries at once through", async () => {
+      const orderId = await placeDeclined();
+
+      const responses = await Promise.all([retry(orderId), retry(orderId)]);
+
+      expect(responses.map((response) => response.status).sort()).toEqual([
+        202, 409,
+      ]);
+      expect(await queuedAttemptIds()).toHaveLength(1);
+    });
+
+    it("answers 409 for an order already paid", async () => {
+      const orderId = await placeDeclined();
+      await database.query(
+        `UPDATE orders SET status = 'completed', payment_status = 'paid'
+         WHERE id = $1`,
+        [orderId],
+      );
+
+      const response = await retry(orderId);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("ORDER_ALREADY_PAID");
+    });
+
+    it("answers 409 for an expired order", async () => {
+      const orderId = await placeDeclined();
+      await database.query(
+        `UPDATE orders SET status = 'abandoned', payment_status = 'expired'
+         WHERE id = $1`,
+        [orderId],
+      );
+
+      const response = await retry(orderId);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("ORDER_EXPIRED");
+    });
+
+    it("answers 409 once the order's time is up, before the expiry job runs", async () => {
+      const orderId = await placeDeclined();
+      await database.query(
+        "UPDATE orders SET expires_at = now() - interval '1 second' WHERE id = $1",
+        [orderId],
+      );
+
+      const response = await retry(orderId);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("ORDER_EXPIRED");
+      expect(await queuedAttemptIds()).toEqual([]);
+    });
+
+    it("answers 404 for an unknown order", async () => {
+      const response = await retry(randomUUID());
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
+    });
+  });
 });
