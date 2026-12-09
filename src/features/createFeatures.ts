@@ -20,8 +20,10 @@ export const createFeatures = (
   });
 
   const payments = createPaymentsFeature({
+    database: infrastructure.database,
     logger: infrastructure.logger,
     queueUrl: config.queue.url,
+    config: config.payments,
   });
 
   const orders = createOrdersFeature({

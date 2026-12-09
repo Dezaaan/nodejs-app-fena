@@ -124,12 +124,12 @@ services:
       - redis
       - redis-queue
 
-  # Runs background jobs for the API copies above. Scales on its own:
-  #   docker compose --profile scaling up -d --scale worker=2 worker
-  worker:
+  # Carries out payments for the API copies above. Scales on its own:
+  #   docker compose --profile scaling up -d --scale payments-worker=2 payments-worker
+  payments-worker:
     build: .
     profiles: ["scaling"]
-    command: ["node", "dist/worker.js"]
+    command: ["node", "dist/worker.js", "payments"]
     env_file:
       - path: .env.load
         required: false

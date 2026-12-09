@@ -3,6 +3,7 @@ import type { JobsOptions } from "bullmq";
 import type { Logger } from "../../infrastructure/createLogger.js";
 import {
   createJobQueue,
+  type DeadLetter,
   type JobQueue,
 } from "../../infrastructure/queue/jobQueue.js";
 import type { PaymentJob } from "./payments.types.js";
@@ -10,6 +11,11 @@ import type { PaymentJob } from "./payments.types.js";
 // Payments have a queue of their own, apart from emails, so a backlog of
 // one never delays the other and their workers scale on their own.
 export const PAYMENTS_QUEUE = "payments";
+
+// Payment jobs that failed every try: the provider couldn't be reached.
+// Nobody consumes it; the redrive job sends them again once the provider
+// is back.
+export const PAYMENTS_DEAD_LETTER_QUEUE = "payments-dead-letter";
 
 export const PAYMENT_JOB_OPTIONS: JobsOptions = {
   // Retries are for a provider that didn't answer; a decline is an answer
@@ -36,3 +42,14 @@ export const createPaymentsQueue = ({
   jobOptions = PAYMENT_JOB_OPTIONS,
 }: Options): JobQueue<PaymentJob> =>
   createJobQueue<PaymentJob>({ name: PAYMENTS_QUEUE, url, logger, jobOptions });
+
+export const createPaymentsDeadLetterQueue = ({
+  url,
+  logger,
+}: Omit<Options, "jobOptions">): JobQueue<DeadLetter<PaymentJob>> =>
+  createJobQueue<DeadLetter<PaymentJob>>({
+    name: PAYMENTS_DEAD_LETTER_QUEUE,
+    url,
+    logger,
+    jobOptions: {},
+  });

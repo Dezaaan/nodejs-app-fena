@@ -172,7 +172,10 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `REDIS_URL`                     | Yes      |                 | Redis connection string, ending in a database number such as `/0`            |
 | `QUEUE_REDIS_URL`               | Yes      |                 | Redis for background jobs (a separate instance), ending in a database number |
 | `STORAGE_DIR`                   | No       | `storage/files` | Where files written by the app are stored; shared by every copy and worker   |
-| `WORKER_CONCURRENCY`            | No       | `2`             | Jobs one worker process runs at the same time                                |
+| `PAYMENTS_WORKER_CONCURRENCY`   | No       | `10`            | Payments one payments worker process carries out at the same time            |
+| `PAYMENT_FAILURE_RATE`          | No       | `0.15`          | Share of charges the simulated provider declines, from 0 to 1                |
+| `PAYMENT_MIN_LATENCY_MS`        | No       | `500`           | Shortest time the simulated provider takes to answer                         |
+| `PAYMENT_MAX_LATENCY_MS`        | No       | `2000`          | Longest time the simulated provider takes to answer                          |
 | `CLIENT_ORIGIN`                 | Yes      |                 | Frontend origin, allowed by CORS and the auth routes                         |
 | `JWT_SECRET`                    | Yes      |                 | Access token signing key, at least 32 characters                             |
 | `ACCESS_TOKEN_TTL_SECONDS`      | No       | `900`           | Access token lifetime                                                        |
@@ -262,12 +265,12 @@ The test signs access tokens for 5,000 random users itself instead of logging th
 `docker-compose.yml` can run the API as several containers behind nginx, against the load-test database. They read `.env.load`, so run `npm run load:setup` first.
 
 ```bash
-npm run scaling:up     # build and start 4 copies, nginx and a worker
+npm run scaling:up     # build and start 4 copies, nginx and a payments worker
 npm run load:run -- --scenario me --rate 8000 --connections 400 --url http://localhost:3200
 npm run scaling:down   # stop them
 
 docker compose --profile scaling up -d --scale api=2 api   # change the number of copies
-docker compose --profile scaling up -d --scale worker=2 worker
+docker compose --profile scaling up -d --scale payments-worker=2 payments-worker
 ```
 
 nginx sends each request to the copy with the fewest requests in progress and notices new or removed copies within 5 seconds. Each copy opens up to `DATABASE_POOL_MAX` (20) database connections, so keep copies × 20 below PostgreSQL's `max_connections` (200).

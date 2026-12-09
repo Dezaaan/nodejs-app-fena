@@ -1,4 +1,10 @@
-import type { Queryable } from "../../infrastructure/database/database.types.js";
+import type {
+  Database,
+  Queryable,
+} from "../../infrastructure/database/database.types.js";
+import { withTransaction } from "../../infrastructure/database/withTransaction.js";
+import type { Currency } from "../orders/orders.types.js";
+import type { PaymentsRepository } from "./payments.repository.js";
 import type {
   PaymentAttempt,
   PaymentAttemptKind,
@@ -69,3 +75,122 @@ export const findPaymentAttempts = async (
 
   return result.rows.map(mapPaymentAttemptRow);
 };
+
+type ClaimedAttemptRow = {
+  id: string;
+  order_id: string;
+  kind: PaymentAttemptKind;
+  amount_minor: number;
+  currency: Currency;
+};
+
+type Dependencies = {
+  database: Database;
+};
+
+export const createPostgresPaymentsRepository = ({
+  database,
+}: Dependencies): PaymentsRepository => ({
+  claim: async (attemptId) => {
+    const result = await database.query<ClaimedAttemptRow>(
+      `
+        UPDATE payment_attempts AS attempt
+        SET status = 'processing', attempts = attempt.attempts + 1,
+          updated_at = current_timestamp
+        FROM orders
+        WHERE attempt.id = $1
+          AND orders.id = attempt.order_id
+          AND attempt.status IN ('requested', 'processing')
+        RETURNING attempt.id, attempt.order_id, attempt.kind,
+          attempt.amount_minor, orders.currency
+      `,
+      [attemptId],
+    );
+    const row = result.rows[0];
+
+    return row
+      ? {
+          id: row.id,
+          orderId: row.order_id,
+          kind: row.kind,
+          amountMinor: row.amount_minor,
+          currency: row.currency,
+        }
+      : null;
+  },
+
+  findStatus: async (attemptId) => {
+    const result = await database.query<{ status: PaymentAttemptStatus }>(
+      "SELECT status FROM payment_attempts WHERE id = $1",
+      [attemptId],
+    );
+
+    return result.rows[0]?.status ?? null;
+  },
+
+  recordError: async (attemptId, error) => {
+    await database.query(
+      `
+        UPDATE payment_attempts
+        SET last_error = $2, updated_at = current_timestamp
+        WHERE id = $1 AND status = 'processing'
+      `,
+      [attemptId, error],
+    );
+  },
+
+  completeCharge: (attemptId, result) =>
+    withTransaction(database, async (client) => {
+      const succeeded = result.outcome === "succeeded";
+
+      const attempt = await client.query<{ order_id: string }>(
+        `
+          UPDATE payment_attempts
+          SET status = $2, provider_reference = $3, failure_reason = $4,
+            completed_at = current_timestamp, updated_at = current_timestamp
+          WHERE id = $1 AND status = 'processing'
+          RETURNING order_id
+        `,
+        [
+          attemptId,
+          succeeded ? "succeeded" : "failed",
+          succeeded ? result.reference : null,
+          succeeded ? null : result.reason,
+        ],
+      );
+      const orderId = attempt.rows[0]?.order_id;
+
+      if (!orderId) {
+        return { answered: false, orderUpdated: false };
+      }
+
+      // Only an order still waiting for this payment changes.
+      const order = await client.query(
+        `
+          UPDATE orders
+          SET status = $2, payment_status = $3, updated_at = current_timestamp
+          WHERE id = $1 AND status = 'pending'
+            AND payment_status = 'processing'
+        `,
+        [
+          orderId,
+          succeeded ? "completed" : "pending",
+          succeeded ? "paid" : "failed",
+        ],
+      );
+
+      return { answered: true, orderUpdated: order.rowCount === 1 };
+    }),
+
+  markDead: async (attemptId, error) => {
+    await database.query(
+      `
+        UPDATE payment_attempts
+        SET status = 'dead', dead_at = current_timestamp, last_error = $2,
+          updated_at = current_timestamp
+        WHERE id = $1 AND status IN ('requested', 'processing')
+      `,
+      [attemptId, error],
+    );
+  },
+});

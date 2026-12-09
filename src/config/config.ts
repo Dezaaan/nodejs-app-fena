@@ -20,8 +20,11 @@ export type AppConfig = {
   storage: {
     directory: string;
   };
-  worker: {
-    concurrency: number;
+  payments: {
+    workerConcurrency: number;
+    failureRate: number;
+    minLatencyMs: number;
+    maxLatencyMs: number;
   };
   cors: {
     origin: string;
@@ -61,8 +64,11 @@ export const createConfig = (env: Env): AppConfig => ({
   storage: {
     directory: env.STORAGE_DIR,
   },
-  worker: {
-    concurrency: env.WORKER_CONCURRENCY,
+  payments: {
+    workerConcurrency: env.PAYMENTS_WORKER_CONCURRENCY,
+    failureRate: env.PAYMENT_FAILURE_RATE,
+    minLatencyMs: env.PAYMENT_MIN_LATENCY_MS,
+    maxLatencyMs: env.PAYMENT_MAX_LATENCY_MS,
   },
   cors: {
     // Normalized (no trailing slash) so it matches the browser's Origin header.
