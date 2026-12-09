@@ -274,6 +274,7 @@ describe("Orders API", () => {
         `/api/v1/orders/${response.body.id}`,
       );
       expect(response.body).toMatchObject({
+        status: "pending",
         paymentStatus: "pending",
         currency: "GBP",
         coupon: { code: "WELCOME10" },
@@ -473,6 +474,7 @@ describe("Orders API", () => {
         itemCount: 3,
         discountMinor: 5590,
         totalMinor: 60370,
+        status: "pending",
         paymentStatus: "pending",
         expiresAt: expect.any(String),
         createdAt: expect.any(String),
@@ -519,23 +521,31 @@ describe("Orders API", () => {
       expect(response.body.items).toEqual([]);
     });
 
-    it("filters by payment status", async () => {
-      const paid = await placeAt(2);
+    it("filters by order status and by payment status", async () => {
+      const paid = await placeAt(3);
+      const failed = await placeAt(2);
       await placeAt(1);
       await database.query(
-        "UPDATE orders SET payment_status = 'paid' WHERE id = $1",
+        `UPDATE orders SET status = 'completed', payment_status = 'paid'
+         WHERE id = $1`,
         [paid],
       );
+      await database.query(
+        "UPDATE orders SET payment_status = 'failed' WHERE id = $1",
+        [failed],
+      );
 
-      const response = await list({ paymentStatus: "paid" });
-
-      expect(idsOf(response)).toEqual([paid]);
+      expect(idsOf(await list({ status: "completed" }))).toEqual([paid]);
+      expect(idsOf(await list({ paymentStatus: "paid" }))).toEqual([paid]);
+      expect(idsOf(await list({ paymentStatus: "failed" }))).toEqual([failed]);
+      expect(
+        (await list({ status: "pending" })).body.pagination.totalItems,
+      ).toBe(2);
     });
 
-    it("rejects an unknown payment status", async () => {
-      const response = await list({ paymentStatus: "lost" });
-
-      expect(response.status).toBe(400);
+    it("rejects an unknown status", async () => {
+      expect((await list({ status: "lost" })).status).toBe(400);
+      expect((await list({ paymentStatus: "lost" })).status).toBe(400);
     });
   });
 
