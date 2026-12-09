@@ -4,6 +4,8 @@ import type {
   Order,
   OrderableProduct,
   OrderLine,
+  OrdersListQuery,
+  OrdersPage,
 } from "./orders.types.js";
 
 // `lock`: inside a transaction, keep other transactions from changing the
@@ -38,6 +40,9 @@ export type OrdersStore = {
   findOrderById(orderId: string): Promise<Order | null>;
 
   findOrderIdByIdempotencyKey(key: string): Promise<string | null>;
+
+  // Newest first.
+  listOrders(query: OrdersListQuery): Promise<OrdersPage>;
 };
 
 export type OrdersRepository = OrdersStore & {

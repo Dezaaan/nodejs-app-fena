@@ -1,4 +1,5 @@
 import type { Database } from "../../infrastructure/database/database.types.js";
+import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import type { ProductsRepository } from "./products.repository.js";
 import type {
   Product,
@@ -43,10 +44,6 @@ const sortColumnMap = {
   name: "name",
   inStock: "in_stock",
 } as const;
-
-// Escapes LIKE metacharacters so user input only matches literally.
-const toContainsPattern = (value: string): string =>
-  `%${value.replace(/[\\%_]/g, "\\$&")}%`;
 
 // The three states the table shows: stock left, still sold without stock
 // (backorder), or not sold until restocked.

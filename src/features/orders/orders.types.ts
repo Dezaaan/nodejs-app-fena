@@ -93,3 +93,33 @@ export type Order = PricedOrder & {
   expiresAt: Date;
   createdAt: Date;
 };
+
+export type OrdersListQuery = {
+  // 1-based.
+  page: number;
+  pageSize: number;
+  // Part of the customer's email, lowercased.
+  customer?: string | undefined;
+  paymentStatus?: PaymentStatus | undefined;
+};
+
+// An order as the list shows it: how many items, not which.
+export type OrderListItem = {
+  id: string;
+  customerEmail: string;
+  currency: Currency;
+  couponCode: string | null;
+  // Units of every product together.
+  itemCount: number;
+  discountMinor: number;
+  totalMinor: number;
+  paymentStatus: PaymentStatus;
+  expiresAt: Date;
+  createdAt: Date;
+};
+
+export type OrdersPage = {
+  items: OrderListItem[];
+  // Every order the filters match, on all pages.
+  totalItems: number;
+};

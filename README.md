@@ -29,20 +29,21 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 
 ## API
 
-| Method | Path                      | Description                                      |
-| ------ | ------------------------- | ------------------------------------------------ |
-| `GET`  | `/health`                 | The process is running                           |
-| `GET`  | `/ready`                  | The database is reachable (and whether Redis is) |
-| `POST` | `/api/v1/auth/register`   | Create an account and start a session            |
-| `POST` | `/api/v1/auth/login`      | Start a session                                  |
-| `POST` | `/api/v1/auth/refresh`    | Get a new access token                           |
-| `POST` | `/api/v1/auth/logout`     | End the current session                          |
-| `GET`  | `/api/v1/auth/me`         | Get the logged-in user                           |
-| `GET`  | `/api/v1/products`        | A page of the catalogue                          |
-| `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons   |
-| `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it    |
-| `POST` | `/api/v1/orders`          | Place an order                                   |
-| `GET`  | `/api/v1/orders/:id`      | Get an order                                     |
+| Method | Path                      | Description                                       |
+| ------ | ------------------------- | ------------------------------------------------- |
+| `GET`  | `/health`                 | The process is running                            |
+| `GET`  | `/ready`                  | The database is reachable (and whether Redis is)  |
+| `POST` | `/api/v1/auth/register`   | Create an account and start a session             |
+| `POST` | `/api/v1/auth/login`      | Start a session                                   |
+| `POST` | `/api/v1/auth/refresh`    | Get a new access token                            |
+| `POST` | `/api/v1/auth/logout`     | End the current session                           |
+| `GET`  | `/api/v1/auth/me`         | Get the logged-in user                            |
+| `GET`  | `/api/v1/products`        | A page of the catalogue                           |
+| `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons    |
+| `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it     |
+| `POST` | `/api/v1/orders`          | Place an order                                    |
+| `GET`  | `/api/v1/orders`          | A page of every customer's orders (`orders.view`) |
+| `GET`  | `/api/v1/orders/:id`      | Get an order                                      |
 
 Errors are returned as JSON:
 
@@ -102,7 +103,7 @@ The frontend should use `permissions` only to show or hide actions. Check permis
 
 ## Orders
 
-Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue. The customer is the one whose email is in the request:
+Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue, except the list of every order, which needs a logged-in user with `orders.view`. The customer is the one whose email is in the request:
 
 ```json
 {
@@ -128,6 +129,8 @@ Each reason an order can't be placed has its own error code:
 | 422    | `COUPON_NOT_APPLICABLE`        | The coupon is for a category the order doesn't have       |
 
 Placing an order takes the stock and uses up the coupon in one transaction, with the product and coupon rows locked, so two orders can't both take the last unit or the same coupon. Send an `Idempotency-Key` header (a UUID per attempt): repeating the request with the same key returns the first order (`200`, `Idempotent-Replayed: true`) instead of placing another.
+
+`GET /orders` lists orders newest first, without their items: each has its customer's email, how many units it holds, the coupon code, discount, total and payment status. `?page` and `?pageSize` (up to 100) page it, with a total; `?customer` matches part of the email, in any case; `?paymentStatus` keeps one status. `GET /orders/:id` has the items.
 
 ### Business assumptions
 
