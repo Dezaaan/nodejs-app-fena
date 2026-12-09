@@ -3,6 +3,7 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../../app.js";
+import { registerTestUser } from "../helpers/authHelpers.js";
 import { createTestContainer } from "../helpers/createTestContainer.js";
 import { resetDatabase } from "../helpers/resetDatabase.js";
 
@@ -407,6 +408,138 @@ describe("Orders API", () => {
 
     it("rejects an idempotency key that isn't a UUID", async () => {
       const response = await place(body(), "abc");
+
+      expect(response.status).toBe(400);
+    });
+  });
+
+  describe("GET /orders", () => {
+    const list = async (query: Record<string, string | number> = {}) => {
+      const user = await registerTestUser(app);
+      return request(app)
+        .get("/api/v1/orders")
+        .query(query)
+        .set("Authorization", `Bearer ${user.accessToken}`);
+    };
+
+    const idsOf = (response: request.Response) =>
+      (response.body.items as { id: string }[]).map((item) => item.id);
+
+    /** Places an order and dates it `minutesAgo` before now. */
+    const placeAt = async (
+      minutesAgo: number,
+      payload: object = body(),
+    ): Promise<string> => {
+      const response = await place(payload);
+      expect(response.status).toBe(201);
+      const id = response.body.id as string;
+      await database.query(
+        `UPDATE orders
+         SET created_at = now() - make_interval(mins => $2)
+         WHERE id = $1`,
+        [id, minutesAgo],
+      );
+      return id;
+    };
+
+    it("needs a logged-in user", async () => {
+      const response = await request(app).get("/api/v1/orders");
+
+      expect(response.status).toBe(401);
+    });
+
+    it("lists the orders newest first, with what the list shows", async () => {
+      const older = await placeAt(5);
+      const newer = await placeAt(
+        1,
+        body(
+          [
+            { productId: "prod_001", quantity: 1 },
+            { productId: "prod_008", quantity: 2 },
+          ],
+          { couponCode: "WELCOME10" },
+        ),
+      );
+
+      const response = await list();
+
+      expect(response.status).toBe(200);
+      expect(response.body.pagination).toEqual({
+        page: 1,
+        pageSize: 20,
+        totalItems: 2,
+        totalPages: 1,
+      });
+      expect(idsOf(response)).toEqual([newer, older]);
+      expect(response.body.items[0]).toEqual({
+        id: newer,
+        customer: { email: OLIVER },
+        currency: "GBP",
+        couponCode: "WELCOME10",
+        itemCount: 3,
+        discountMinor: 5590,
+        totalMinor: 60370,
+        paymentStatus: "pending",
+        expiresAt: expect.any(String),
+        createdAt: expect.any(String),
+      });
+      expect(response.body.items[1]).toMatchObject({
+        couponCode: null,
+        itemCount: 1,
+        discountMinor: 0,
+      });
+    });
+
+    it("pages through the orders", async () => {
+      const ids = [];
+      for (let minutesAgo = 1; minutesAgo <= 3; minutesAgo += 1) {
+        ids.push(await placeAt(minutesAgo));
+      }
+
+      const response = await list({ page: 2, pageSize: 2 });
+
+      expect(idsOf(response)).toEqual([ids[2]]);
+      expect(response.body.pagination).toEqual({
+        page: 2,
+        pageSize: 2,
+        totalItems: 3,
+        totalPages: 2,
+      });
+    });
+
+    it("finds the orders of customers whose email has the text, any case", async () => {
+      await placeAt(2);
+      const seans = await placeAt(1, { ...body(), email: SEAN });
+
+      const response = await list({ customer: "OBRIEN" });
+
+      expect(idsOf(response)).toEqual([seans]);
+      expect(response.body.pagination.totalItems).toBe(1);
+    });
+
+    it("matches % and _ in the text literally", async () => {
+      await placeAt(1);
+
+      const response = await list({ customer: "%" });
+
+      expect(response.body.items).toEqual([]);
+    });
+
+    it("filters by payment status", async () => {
+      const paid = await placeAt(2);
+      await placeAt(1);
+      await database.query(
+        "UPDATE orders SET payment_status = 'paid' WHERE id = $1",
+        [paid],
+      );
+
+      const response = await list({ paymentStatus: "paid" });
+
+      expect(idsOf(response)).toEqual([paid]);
+    });
+
+    it("rejects an unknown payment status", async () => {
+      const response = await list({ paymentStatus: "lost" });
 
       expect(response.status).toBe(400);
     });
