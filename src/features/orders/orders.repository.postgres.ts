@@ -55,6 +55,7 @@ type AmountColumns = {
   total_minor: number;
 };
 
+// An order with its customer's email and its coupon's terms, joined.
 type OrderRow = AmountColumns & {
   id: string;
   customer_id: string;
@@ -213,28 +214,21 @@ const createStore = (db: Queryable): OrdersStore => ({
     await db.query(
       `
         INSERT INTO orders (
-          id, customer_id, customer_email, delivery_country, currency,
-          vat_rate, coupon_code, coupon_discount_percentage, coupon_category,
+          id, customer_id, delivery_country, currency, vat_rate, coupon_code,
           subtotal_minor, discount_minor, vat_minor, total_minor,
           payment_status, expires_at, idempotency_key, created_at, updated_at
         )
         VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-          $16, $17, $17
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14
         )
       `,
       [
         order.id,
         order.customerId,
-        order.customerEmail,
         order.deliveryCountry,
         order.currency,
         basisPointsToPercentage(order.vatBasisPoints),
         order.coupon?.code ?? null,
-        order.coupon
-          ? basisPointsToPercentage(order.coupon.discountBasisPoints)
-          : null,
-        order.coupon?.category ?? null,
         order.subtotalMinor,
         order.discountMinor,
         order.vatMinor,
@@ -307,12 +301,21 @@ const createStore = (db: Queryable): OrdersStore => ({
     const [orderResult, itemsResult] = await Promise.all([
       db.query<OrderRow>(
         `
-          SELECT id, customer_id, customer_email, delivery_country, currency,
-            vat_rate, coupon_code, coupon_discount_percentage, coupon_category,
-            subtotal_minor, discount_minor, vat_minor, total_minor,
-            payment_status, expires_at, created_at
+          SELECT orders.id, orders.customer_id,
+            customers.email AS customer_email,
+            orders.delivery_country, orders.currency, orders.vat_rate,
+            orders.coupon_code,
+            coupon.discount_percentage AS coupon_discount_percentage,
+            coupon.category AS coupon_category,
+            orders.subtotal_minor, orders.discount_minor, orders.vat_minor,
+            orders.total_minor, orders.payment_status, orders.expires_at,
+            orders.created_at
           FROM orders
-          WHERE id = $1
+          JOIN customers ON customers.id = orders.customer_id
+          LEFT JOIN discount_coupons AS coupon
+            ON coupon.customer_id = orders.customer_id
+            AND coupon.code = orders.coupon_code
+          WHERE orders.id = $1
         `,
         [orderId],
       ),
