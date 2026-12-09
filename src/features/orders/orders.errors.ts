@@ -1,0 +1,81 @@
+import { AppError } from "../../shared/errors/AppError.js";
+import type { ProductCategory } from "../products/products.types.js";
+import type { Currency } from "./orders.types.js";
+
+// Why an order can't be placed. Each has its own code, so the client can
+// show the message next to the field it is about (email, coupon) or mark
+// the products in `details`.
+
+export const customerNotFound = () =>
+  new AppError({
+    statusCode: 404,
+    code: "CUSTOMER_NOT_FOUND",
+    message: "No customer has this email address",
+  });
+
+export const productsNotFound = (productIds: string[]) =>
+  new AppError({
+    statusCode: 422,
+    code: "PRODUCT_NOT_FOUND",
+    message: "Some products no longer exist",
+    details: { productIds },
+  });
+
+export const productsNotSoldInCurrency = (
+  productIds: string[],
+  currency: Currency,
+) =>
+  new AppError({
+    statusCode: 422,
+    code: "PRODUCT_NOT_SOLD_IN_CURRENCY",
+    message: `Some products aren't sold in ${currency}, the customer's currency`,
+    details: { productIds, currency },
+  });
+
+export const insufficientStock = (
+  products: { productId: string; available: number }[],
+) =>
+  new AppError({
+    statusCode: 409,
+    code: "INSUFFICIENT_STOCK",
+    message: "Some products don't have enough stock",
+    details: { products },
+  });
+
+// Also for a code that only another customer holds: saying so would tell
+// anyone which codes exist.
+export const couponNotFound = () =>
+  new AppError({
+    statusCode: 422,
+    code: "COUPON_NOT_FOUND",
+    message: "This customer has no coupon with this code",
+  });
+
+export const couponExpired = () =>
+  new AppError({
+    statusCode: 422,
+    code: "COUPON_EXPIRED",
+    message: "This coupon has expired",
+  });
+
+export const couponAlreadyUsed = () =>
+  new AppError({
+    statusCode: 409,
+    code: "COUPON_ALREADY_USED",
+    message: "This coupon has already been used",
+  });
+
+export const couponNotApplicable = (category: ProductCategory) =>
+  new AppError({
+    statusCode: 422,
+    code: "COUPON_NOT_APPLICABLE",
+    message: `This coupon is for ${category} only, and the order has no ${category}`,
+    details: { category },
+  });
+
+export const orderNotFound = () =>
+  new AppError({
+    statusCode: 404,
+    code: "ORDER_NOT_FOUND",
+    message: "Order not found",
+  });
