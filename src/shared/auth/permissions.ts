@@ -1,11 +1,10 @@
 // The single place that decides what each role may do. The frontend receives
 // the resulting permissions and only uses them to show or hide things.
 //
-// No feature needs a permission yet. To add one, list it in PERMISSIONS, give
-// it to the roles that may use it, and guard its routes with
-// requirePermission(). For example:
-//   PERMISSIONS = ["orders.view", "orders.edit"]
-//   user: ["orders.view", "orders.edit"], viewer: ["orders.view"]
+// To add a permission, list it in PERMISSIONS, give it to the roles that may
+// use it, and guard its routes with requirePermission().
+//
+// orders.view: the list of every customer's orders.
 
 export const ROLES = ["user", "viewer"] as const;
 
@@ -13,13 +12,13 @@ export type Role = (typeof ROLES)[number];
 
 export const DEFAULT_ROLE: Role = "user";
 
-export const PERMISSIONS = [] as const;
+export const PERMISSIONS = ["orders.view"] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
 
 const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
-  user: [],
-  viewer: [],
+  user: ["orders.view"],
+  viewer: ["orders.view"],
 };
 
 export const isRole = (value: unknown): value is Role =>

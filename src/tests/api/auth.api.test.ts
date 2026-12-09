@@ -44,7 +44,7 @@ describe("Auth API", () => {
           role: "user",
           createdAt: expect.any(String),
         },
-        permissions: [],
+        permissions: ["orders.view"],
         accessToken: expect.any(String),
         accessTokenExpiresIn: 900,
       });
@@ -132,7 +132,7 @@ describe("Auth API", () => {
         email: user.email,
         role: "user",
       });
-      expect(response.body.permissions).toEqual([]);
+      expect(response.body.permissions).toEqual(["orders.view"]);
     });
 
     it("returns a viewer's role", async () => {
@@ -149,7 +149,7 @@ describe("Auth API", () => {
 
       expect(response.status).toBe(200);
       expect(response.body.user.role).toBe("viewer");
-      expect(response.body.permissions).toEqual([]);
+      expect(response.body.permissions).toEqual(["orders.view"]);
     });
 
     it("rejects a missing access token", async () => {

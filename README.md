@@ -88,7 +88,7 @@ Auth routes reject requests whose `Origin` header doesn't match `CLIENT_ORIGIN`,
 
 Each user has one role, `user` or `viewer`. The backend maps roles to permissions in [src/shared/auth/permissions.ts](src/shared/auth/permissions.ts) and checks them on every request with `requirePermission()`. A missing permission returns 403 `FORBIDDEN`.
 
-No permissions exist yet, so both roles have none. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
+Both roles have `orders.view`, which lists every customer's orders. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
 
 New accounts get `user`. Roles can't be changed through the API, only with this command:
 
