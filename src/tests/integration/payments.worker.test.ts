@@ -1,0 +1,346 @@
+import { randomUUID } from "node:crypto";
+import { Queue } from "bullmq";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+import type {
+  ChargeResult,
+  PaymentProvider,
+} from "../../features/payments/paymentProvider.js";
+import { startPaymentsConsumer } from "../../features/payments/payments.consumer.js";
+import {
+  createPaymentsDeadLetterQueue,
+  createPaymentsQueue,
+  PAYMENTS_DEAD_LETTER_QUEUE,
+  PAYMENTS_QUEUE,
+} from "../../features/payments/payments.queue.js";
+import { createPostgresPaymentsRepository } from "../../features/payments/payments.repository.postgres.js";
+import { createPaymentsService } from "../../features/payments/payments.service.js";
+import type { PaymentJob } from "../../features/payments/payments.types.js";
+import type { Logger } from "../../infrastructure/createLogger.js";
+import {
+  PermanentJobError,
+  type DeadLetter,
+} from "../../infrastructure/queue/jobQueue.js";
+import { createTestConfig } from "../helpers/createTestConfig.js";
+import { createTestDatabase } from "../helpers/createTestDatabase.js";
+import { createTestLogger } from "../helpers/createTestLogger.js";
+import { resetDatabase } from "../helpers/resetDatabase.js";
+
+// A real payments worker against the test database and queue Redis, with
+// a provider the test controls.
+
+const { url } = createTestConfig().queue;
+const database = createTestDatabase();
+const paymentsRepository = createPostgresPaymentsRepository({ database });
+
+// Seen from outside, to read the jobs and clear them.
+const paymentsQueue = new Queue<PaymentJob>(PAYMENTS_QUEUE, {
+  connection: { url },
+});
+const deadLetters = new Queue<DeadLetter<PaymentJob>>(
+  PAYMENTS_DEAD_LETTER_QUEUE,
+  { connection: { url } },
+);
+
+const clearQueues = () =>
+  Promise.all([
+    paymentsQueue.obliterate({ force: true }),
+    deadLetters.obliterate({ force: true }),
+  ]);
+
+const cleanups: (() => Promise<void>)[] = [];
+
+beforeEach(async () => {
+  await resetDatabase(database);
+  await clearQueues();
+  await database.query(`
+    INSERT INTO customers (id, name, email, delivery_country, order_currency)
+    VALUES ('cust_001', 'Oliver Bennett', 'oliver@example.com', 'GB', 'GBP')
+  `);
+});
+
+afterEach(async () => {
+  for (const cleanup of cleanups.reverse()) await cleanup();
+  cleanups.length = 0;
+  await clearQueues();
+});
+
+afterAll(async () => {
+  await paymentsQueue.close();
+  await deadLetters.close();
+  await database.close();
+});
+
+// An order waiting for its charge, as placing it leaves it.
+const orderWithCharge = async ({
+  status = "pending",
+  paymentStatus = "processing",
+} = {}) => {
+  const orderId = randomUUID();
+  const attemptId = randomUUID();
+
+  await database.query(
+    `
+      INSERT INTO orders (
+        id, customer_id, delivery_country, currency, vat_rate,
+        subtotal_minor, discount_minor, vat_minor, total_minor,
+        status, payment_status, expires_at
+      )
+      VALUES (
+        $1, 'cust_001', 'GB', 'GBP', 20, 1000, 0, 200, 1200, $2, $3,
+        now() + interval '10 minutes'
+      )
+    `,
+    [orderId, status, paymentStatus],
+  );
+  await database.query(
+    `
+      INSERT INTO payment_attempts (id, order_id, kind, amount_minor)
+      VALUES ($1, $2, 'charge', 1200)
+    `,
+    [attemptId, orderId],
+  );
+
+  return { orderId, attemptId };
+};
+
+const attemptRow = async (attemptId: string) =>
+  (
+    await database.query<{
+      status: string;
+      attempts: number;
+      provider_reference: string | null;
+      failure_reason: string | null;
+      last_error: string | null;
+      completed_at: Date | null;
+      dead_at: Date | null;
+    }>(
+      `SELECT status, attempts, provider_reference, failure_reason,
+         last_error, completed_at, dead_at
+       FROM payment_attempts WHERE id = $1`,
+      [attemptId],
+    )
+  ).rows[0]!;
+
+const orderRow = async (orderId: string) =>
+  (
+    await database.query<{ status: string; payment_status: string }>(
+      "SELECT status, payment_status FROM orders WHERE id = $1",
+      [orderId],
+    )
+  ).rows[0]!;
+
+// Answers with each of `answers` in turn, then keeps giving the last one;
+// an Error is thrown, as when the provider gives no answer.
+const providerAnswering = (...answers: (ChargeResult | Error)[]) => {
+  const charge = vi.fn<PaymentProvider["charge"]>(async () => {
+    const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  return { charge };
+};
+
+const SUCCEEDED: ChargeResult = { outcome: "succeeded", reference: "ch_123" };
+const DECLINED: ChargeResult = {
+  outcome: "declined",
+  reason: "Insufficient funds",
+};
+
+const serviceWith = (
+  paymentProvider: PaymentProvider,
+  logger: Logger = createTestLogger(),
+) => createPaymentsService({ paymentsRepository, paymentProvider, logger });
+
+// Starts a worker, and returns a queue to add jobs to. Three tries with no
+// wait between them, so the dead-letter test is quick.
+const startWorker = (paymentProvider: PaymentProvider) => {
+  const logger = createTestLogger();
+  const queue = createPaymentsQueue({
+    url,
+    logger,
+    jobOptions: { attempts: 3, removeOnComplete: true, removeOnFail: true },
+  });
+  const deadLetterQueue = createPaymentsDeadLetterQueue({ url, logger });
+  const worker = startPaymentsConsumer({
+    url,
+    concurrency: 2,
+    logger,
+    paymentsService: serviceWith(paymentProvider, logger),
+    deadLetterQueue,
+  });
+
+  cleanups.push(async () => {
+    await worker.close();
+    await Promise.all([queue.close(), deadLetterQueue.close()]);
+  });
+
+  return queue;
+};
+
+const waitFor = (check: () => Promise<void>) =>
+  vi.waitFor(check, { timeout: 10_000, interval: 50 });
+
+describe("payments worker", () => {
+  it("charges the order's total with the attempt's id as the key, and pays the order", async () => {
+    const provider = providerAnswering(SUCCEEDED);
+    const queue = startWorker(provider);
+    const { orderId, attemptId } = await orderWithCharge();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect((await attemptRow(attemptId)).status).toBe("succeeded");
+    });
+    expect(await attemptRow(attemptId)).toMatchObject({
+      attempts: 1,
+      provider_reference: "ch_123",
+      failure_reason: null,
+      completed_at: expect.any(Date),
+    });
+    expect(await orderRow(orderId)).toEqual({
+      status: "completed",
+      payment_status: "paid",
+    });
+    expect(provider.charge).toHaveBeenCalledWith({
+      idempotencyKey: attemptId,
+      orderId,
+      amountMinor: 1200,
+      currency: "GBP",
+    });
+  });
+
+  it("records a decline, and leaves the order waiting for another try", async () => {
+    const queue = startWorker(providerAnswering(DECLINED));
+    const { orderId, attemptId } = await orderWithCharge();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect((await attemptRow(attemptId)).status).toBe("failed");
+    });
+    expect(await attemptRow(attemptId)).toMatchObject({
+      failure_reason: "Insufficient funds",
+      completed_at: expect.any(Date),
+    });
+    expect(await orderRow(orderId)).toEqual({
+      status: "pending",
+      payment_status: "failed",
+    });
+  });
+
+  it("asks again with the same key when the provider gives no answer", async () => {
+    const provider = providerAnswering(
+      new Error("Provider timed out"),
+      SUCCEEDED,
+    );
+    const queue = startWorker(provider);
+    const { orderId, attemptId } = await orderWithCharge();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect((await attemptRow(attemptId)).status).toBe("succeeded");
+    });
+    expect(await attemptRow(attemptId)).toMatchObject({
+      attempts: 2,
+      last_error: "Provider timed out",
+    });
+    expect((await orderRow(orderId)).payment_status).toBe("paid");
+    const keys = provider.charge.mock.calls.map(
+      ([request]) => request.idempotencyKey,
+    );
+    expect(keys).toEqual([attemptId, attemptId]);
+  });
+
+  it("marks the attempt dead and dead-letters the job after the last try", async () => {
+    const queue = startWorker(
+      providerAnswering(new Error("Provider unreachable")),
+    );
+    const { orderId, attemptId } = await orderWithCharge();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect(await deadLetters.getJob(attemptId)).toBeDefined();
+    });
+    expect((await deadLetters.getJob(attemptId))!.data).toMatchObject({
+      data: { attemptId },
+      error: "Provider unreachable",
+      attempts: 3,
+    });
+    expect(await attemptRow(attemptId)).toMatchObject({
+      status: "dead",
+      attempts: 3,
+      last_error: "Provider unreachable",
+      dead_at: expect.any(Date),
+    });
+    // The provider may have charged, so the order still waits.
+    expect(await orderRow(orderId)).toEqual({
+      status: "pending",
+      payment_status: "processing",
+    });
+  });
+
+  it("dead-letters a job whose attempt doesn't exist, without retrying", async () => {
+    const provider = providerAnswering(SUCCEEDED);
+    const queue = startWorker(provider);
+    const attemptId = randomUUID();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect(await deadLetters.getJob(attemptId)).toBeDefined();
+    });
+    expect((await deadLetters.getJob(attemptId))!.data.attempts).toBe(1);
+    expect(provider.charge).not.toHaveBeenCalled();
+  });
+});
+
+describe("payments service", () => {
+  it("doesn't ask the provider again for an attempt that has its answer", async () => {
+    const provider = providerAnswering(SUCCEEDED);
+    const service = serviceWith(provider);
+    const { attemptId } = await orderWithCharge();
+
+    await service.process(attemptId);
+    await service.process(attemptId);
+
+    expect(provider.charge).toHaveBeenCalledTimes(1);
+    expect((await attemptRow(attemptId)).attempts).toBe(1);
+  });
+
+  it("fails for good when the attempt doesn't exist", async () => {
+    await expect(
+      serviceWith(providerAnswering(SUCCEEDED)).process(randomUUID()),
+    ).rejects.toBeInstanceOf(PermanentJobError);
+  });
+
+  it("keeps a charge that arrives after the order expired, and leaves the order abandoned", async () => {
+    const logger = createTestLogger();
+    const { orderId, attemptId } = await orderWithCharge({
+      status: "abandoned",
+      paymentStatus: "expired",
+    });
+
+    await serviceWith(providerAnswering(SUCCEEDED), logger).process(attemptId);
+
+    expect((await attemptRow(attemptId)).status).toBe("succeeded");
+    expect(await orderRow(orderId)).toEqual({
+      status: "abandoned",
+      payment_status: "expired",
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Payment answered after the order stopped waiting",
+      expect.objectContaining({ attemptId, outcome: "succeeded" }),
+    );
+  });
+});
