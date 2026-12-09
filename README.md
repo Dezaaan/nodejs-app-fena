@@ -157,6 +157,7 @@ Long work, such as generating a large file, runs in the worker ([src/worker.ts](
 1. A feature creates its queue with `createJobQueue()` from [src/infrastructure/queue/jobQueue.ts](src/infrastructure/queue/jobQueue.ts). The API adds jobs to it and answers at once.
 2. `src/worker.ts` starts a worker for the queue with `startJobWorker()`, which runs the feature's processing function.
 3. A failed job is retried as its job options say. If a worker dies mid-job, another worker picks the job up within about a minute and runs it again from the start.
+4. A job that fails its last retry goes to the dead-letter queue passed as `deadLetter`, if any: a queue nobody consumes, where failed jobs wait to be looked at or sent again. Its `onDead` first records the failure where it can't be lost (the job's database row). A job that retrying can't help throws `PermanentJobError` and goes there at once.
 
 Files the app writes go through the `FileStorage` type in [src/infrastructure/storage/fileStorage.ts](src/infrastructure/storage/fileStorage.ts). The local implementation writes to `STORAGE_DIR`, streaming the data so memory stays flat, and a file appears only once it is complete. Every API copy and worker must share that directory. On several machines, replace `createLocalFileStorage` with an S3 implementation of the same type.
 
