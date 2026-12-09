@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { getPermissions, isRole } from "../../shared/auth/permissions.js";
 
 describe("permissions", () => {
-  it("gives no role a permission until a feature adds one", () => {
-    expect(getPermissions("user")).toEqual([]);
-    expect(getPermissions("viewer")).toEqual([]);
+  it("lets every role view the orders", () => {
+    expect(getPermissions("user")).toEqual(["orders.view"]);
+    expect(getPermissions("viewer")).toEqual(["orders.view"]);
   });
 
   it("recognises only known roles", () => {

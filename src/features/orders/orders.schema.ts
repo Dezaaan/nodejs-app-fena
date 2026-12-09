@@ -46,3 +46,11 @@ export const orderParamsSchema = z.strictObject({
 });
 
 export type OrderInputBody = z.infer<typeof orderInputSchema>;
+
+// GET /orders: newest first. `customer` matches part of the email.
+export const ordersQuerySchema = z.object({
+  page: z.coerce.number().int().positive().max(10_000).default(1),
+  pageSize: z.coerce.number().int().positive().max(100).default(20),
+  customer: z.string().trim().toLowerCase().min(1).max(254).optional(),
+  paymentStatus: z.enum(["pending", "paid", "expired", "refunded"]).optional(),
+});

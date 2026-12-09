@@ -2,6 +2,7 @@ import type {
   Database,
   Queryable,
 } from "../../infrastructure/database/database.types.js";
+import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
 import type { ProductCategory } from "../products/products.types.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
@@ -12,6 +13,8 @@ import type {
   Order,
   OrderableProduct,
   OrderLine,
+  OrderListItem,
+  OrdersListQuery,
   PaymentStatus,
 } from "./orders.types.js";
 
@@ -78,6 +81,54 @@ type OrderItemRow = AmountColumns & {
   unit_price_minor: number;
   quantity: number;
 };
+
+type OrderListRow = {
+  id: string;
+  customer_email: string;
+  currency: Currency;
+  coupon_code: string | null;
+  item_count: number;
+  discount_minor: number;
+  total_minor: number;
+  payment_status: PaymentStatus;
+  expires_at: Date;
+  created_at: Date;
+};
+
+// The conditions shared by the list's page and count queries.
+const listFilters = ({ customer, paymentStatus }: OrdersListQuery) => {
+  const params: unknown[] = [];
+  const conditions: string[] = [];
+
+  if (customer) {
+    // Emails are stored lowercased, so this matches any case.
+    params.push(toContainsPattern(customer));
+    conditions.push(`customers.email LIKE $${params.length}`);
+  }
+
+  if (paymentStatus) {
+    params.push(paymentStatus);
+    conditions.push(`orders.payment_status = $${params.length}`);
+  }
+
+  return {
+    params,
+    where: conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "",
+  };
+};
+
+const mapOrderListRow = (row: OrderListRow): OrderListItem => ({
+  id: row.id,
+  customerEmail: row.customer_email,
+  currency: row.currency,
+  couponCode: row.coupon_code,
+  itemCount: row.item_count,
+  discountMinor: row.discount_minor,
+  totalMinor: row.total_minor,
+  paymentStatus: row.payment_status,
+  expiresAt: row.expires_at,
+  createdAt: row.created_at,
+});
 
 const mapCouponRow = (row: CouponRow): Coupon => ({
   id: row.id,
@@ -342,6 +393,46 @@ const createStore = (db: Queryable): OrdersStore => ({
     );
 
     return result.rows[0]?.id ?? null;
+  },
+
+  listOrders: async (query) => {
+    const { params, where } = listFilters(query);
+    const from = `
+      FROM orders
+      JOIN customers ON customers.id = orders.customer_id
+      ${where}
+    `;
+
+    // Offset paging: orders are few enough for a count and an OFFSET.
+    // The id breaks ties between orders placed at the same moment.
+    const [pageResult, countResult] = await Promise.all([
+      db.query<OrderListRow>(
+        `
+          SELECT orders.id, customers.email AS customer_email,
+            orders.currency, orders.coupon_code,
+            (
+              SELECT sum(quantity) FROM order_items
+              WHERE order_items.order_id = orders.id
+            )::integer AS item_count,
+            orders.discount_minor, orders.total_minor, orders.payment_status,
+            orders.expires_at, orders.created_at
+          ${from}
+          ORDER BY orders.created_at DESC, orders.id DESC
+          LIMIT $${params.length + 1}
+          OFFSET $${params.length + 2}
+        `,
+        [...params, query.pageSize, (query.page - 1) * query.pageSize],
+      ),
+      db.query<{ count: number }>(
+        `SELECT count(*)::integer AS count ${from}`,
+        params,
+      ),
+    ]);
+
+    return {
+      items: pageResult.rows.map(mapOrderListRow),
+      totalItems: countResult.rows[0]?.count ?? 0,
+    };
   },
 });
 

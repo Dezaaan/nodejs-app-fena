@@ -4,6 +4,9 @@ import type {
   Country,
   Currency,
   Order,
+  OrderListItem,
+  OrdersListQuery,
+  OrdersPage,
   PaymentStatus,
   PricedOrder,
 } from "./orders.types.js";
@@ -108,4 +111,53 @@ export const mapCustomerToDto = ({
     discountPercentage: coupon.discountBasisPoints / 100,
     category: coupon.category,
   })),
+});
+
+export type OrderListItemDto = {
+  id: string;
+  customer: { email: string };
+  currency: Currency;
+  couponCode: string | null;
+  itemCount: number;
+  discountMinor: number;
+  totalMinor: number;
+  paymentStatus: PaymentStatus;
+  expiresAt: string;
+  createdAt: string;
+};
+
+export type OrdersPageResponseDto = {
+  items: OrderListItemDto[];
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+  };
+};
+
+const mapOrderListItemToDto = (item: OrderListItem): OrderListItemDto => ({
+  id: item.id,
+  customer: { email: item.customerEmail },
+  currency: item.currency,
+  couponCode: item.couponCode,
+  itemCount: item.itemCount,
+  discountMinor: item.discountMinor,
+  totalMinor: item.totalMinor,
+  paymentStatus: item.paymentStatus,
+  expiresAt: item.expiresAt.toISOString(),
+  createdAt: item.createdAt.toISOString(),
+});
+
+export const mapOrdersPageToDto = (
+  { items, totalItems }: OrdersPage,
+  { page, pageSize }: OrdersListQuery,
+): OrdersPageResponseDto => ({
+  items: items.map(mapOrderListItemToDto),
+  pagination: {
+    page,
+    pageSize,
+    totalItems,
+    totalPages: Math.ceil(totalItems / pageSize),
+  },
 });

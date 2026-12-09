@@ -9,6 +9,8 @@ import type {
   Customer,
   Order,
   OrderInput,
+  OrdersListQuery,
+  OrdersPage,
   PricedOrder,
 } from "./orders.types.js";
 
@@ -49,6 +51,9 @@ export type OrdersService = {
   place(input: OrderInput, idempotencyKey?: string): Promise<PlaceOrderResult>;
 
   getOrder(orderId: string): Promise<Order>;
+
+  // Every customer's orders, newest first, one page at a time.
+  listOrders(query: OrdersListQuery): Promise<OrdersPage>;
 };
 
 type Dependencies = {
@@ -187,5 +192,6 @@ export const createOrdersService = ({
       (await price(ordersRepository, input, false)).priced,
     place,
     getOrder,
+    listOrders: (query) => ordersRepository.listOrders(query),
   };
 };

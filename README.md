@@ -42,6 +42,7 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 | `POST` | `/api/v1/orders/customer` | Find the customer by email, with their coupons   |
 | `POST` | `/api/v1/orders/quote`    | Price an order for review, without placing it    |
 | `POST` | `/api/v1/orders`          | Place an order                                   |
+| `GET`  | `/api/v1/orders`          | A page of every customer's orders                |
 | `GET`  | `/api/v1/orders/:id`      | Get an order                                     |
 
 Errors are returned as JSON:
@@ -88,7 +89,7 @@ Auth routes reject requests whose `Origin` header doesn't match `CLIENT_ORIGIN`,
 
 Each user has one role, `user` or `viewer`. The backend maps roles to permissions in [src/shared/auth/permissions.ts](src/shared/auth/permissions.ts) and checks them on every request with `requirePermission()`. A missing permission returns 403 `FORBIDDEN`.
 
-No permissions exist yet, so both roles have none. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
+Both roles have `orders.view`. No route checks it while the orders list is public. When adding a feature, list its permissions there (for example `reports.view` and `reports.edit`), give them to the roles that may use them, and guard its routes with `requirePermission("reports.edit")`.
 
 New accounts get `user`. Roles can't be changed through the API, only with this command:
 
@@ -102,7 +103,7 @@ The frontend should use `permissions` only to show or hide actions. Check permis
 
 ## Orders
 
-Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue. The customer is the one whose email is in the request:
+Customers order without logging in (customer authentication is outside this project's scope), so the orders routes are public like the catalogue. The list of every order is public too: the assessment has no login. The customer is the one whose email is in the request:
 
 ```json
 {
@@ -128,6 +129,8 @@ Each reason an order can't be placed has its own error code:
 | 422    | `COUPON_NOT_APPLICABLE`        | The coupon is for a category the order doesn't have       |
 
 Placing an order takes the stock and uses up the coupon in one transaction, with the product and coupon rows locked, so two orders can't both take the last unit or the same coupon. Send an `Idempotency-Key` header (a UUID per attempt): repeating the request with the same key returns the first order (`200`, `Idempotent-Replayed: true`) instead of placing another.
+
+`GET /orders` lists orders newest first, without their items: each has its customer's email, how many units it holds, the coupon code, discount, total and payment status. `?page` and `?pageSize` (up to 100) page it, with a total; `?customer` matches part of the email, in any case; `?paymentStatus` keeps one status. `GET /orders/:id` has the items.
 
 ### Business assumptions
 

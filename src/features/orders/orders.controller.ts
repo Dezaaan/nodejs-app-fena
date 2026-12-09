@@ -3,6 +3,7 @@ import type { RequestHandler } from "express";
 import { validatedHandler } from "../../shared/http/validatedHandler.js";
 import {
   mapCustomerToDto,
+  mapOrdersPageToDto,
   mapOrderToDto,
   mapPricedOrderToDto,
 } from "./orders.dto.js";
@@ -11,6 +12,7 @@ import {
   idempotencyKeySchema,
   orderInputSchema,
   orderParamsSchema,
+  ordersQuerySchema,
 } from "./orders.schema.js";
 import type { OrdersService } from "./orders.service.js";
 
@@ -19,6 +21,7 @@ export type OrdersController = {
   quote: RequestHandler;
   place: RequestHandler;
   getOrder: RequestHandler;
+  listOrders: RequestHandler;
 };
 
 type Dependencies = {
@@ -78,5 +81,14 @@ export const createOrdersController = ({
     },
   );
 
-  return { findCustomer, quote, place, getOrder };
+  const listOrders = validatedHandler(
+    { query: ordersQuerySchema },
+    async ({ query }, response) => {
+      const page = await ordersService.listOrders(query);
+
+      response.status(200).json(mapOrdersPageToDto(page, query));
+    },
+  );
+
+  return { findCustomer, quote, place, getOrder, listOrders };
 };
