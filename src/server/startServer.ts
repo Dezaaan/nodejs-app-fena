@@ -41,9 +41,13 @@ export const startServer = ({ app, container }: StartServerDependencies) => {
       // Let a cleanup in progress finish before its connection goes away.
       await tokenCleanup.stop();
 
-      await Promise.all([database.close(), redis.close()]);
+      await Promise.all([
+        database.close(),
+        redis.close(),
+        features.payments.close(),
+      ]);
 
-      logger.info("Database and Redis connections closed");
+      logger.info("Database, Redis and queue connections closed");
 
       logger.info("Application stopped successfully");
 

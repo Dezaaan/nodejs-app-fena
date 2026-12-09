@@ -1,3 +1,4 @@
+import type { PaymentAttempt } from "../payments/payments.types.js";
 import type {
   Coupon,
   Customer,
@@ -36,6 +37,9 @@ export type OrdersStore = {
   reserveStock(lines: OrderLine[]): Promise<void>;
 
   markCouponUsed(couponId: string, orderId: string): Promise<void>;
+
+  // Saves an attempt for the payments worker to carry out (the outbox).
+  insertPaymentAttempt(attempt: PaymentAttempt): Promise<void>;
 
   findOrderById(orderId: string): Promise<Order | null>;
 

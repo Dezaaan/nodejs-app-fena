@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import type { Logger } from "../../infrastructure/createLogger.js";
+import type { PaymentsProducer } from "../payments/payments.producer.js";
+import type { PaymentAttempt } from "../payments/payments.types.js";
 import { customerNotFound, orderNotFound } from "./orders.errors.js";
 import { priceOrder } from "./orders.pricing.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
@@ -58,12 +60,30 @@ export type OrdersService = {
 
 type Dependencies = {
   ordersRepository: OrdersRepository;
+  paymentsProducer: PaymentsProducer;
   logger: Logger;
   now?: () => Date;
 };
 
+// A charge of the order's total, for the payments worker to carry out.
+const newCharge = (
+  orderId: string,
+  amountMinor: number,
+  createdAt: Date,
+): PaymentAttempt => ({
+  id: randomUUID(),
+  orderId,
+  kind: "charge",
+  status: "requested",
+  amountMinor,
+  failureReason: null,
+  createdAt,
+  completedAt: null,
+});
+
 export const createOrdersService = ({
   ordersRepository,
+  paymentsProducer,
   logger,
   now = () => new Date(),
 }: Dependencies): OrdersService => {
@@ -131,25 +151,46 @@ export const createOrdersService = ({
     try {
       // Stock and coupon are checked and taken in one transaction, with
       // their rows locked, so two orders can't both take the last unit or
-      // the same coupon.
+      // the same coupon. The charge is saved in it too (the outbox), so an
+      // order is never placed without its payment being asked for.
       order = await ordersRepository.transaction(async (store) => {
         const { priced, couponId } = await price(store, input, true);
         const createdAt = now();
+        const id = randomUUID();
+        const expiresAt = new Date(createdAt.getTime() + PAYMENT_WINDOW_MS);
 
-        const placed: Order = {
-          ...priced,
-          id: randomUUID(),
-          status: "pending",
-          paymentStatus: "pending",
-          createdAt,
-          expiresAt: new Date(createdAt.getTime() + PAYMENT_WINDOW_MS),
-        };
+        // A coupon may take off the whole price: there is nothing to
+        // charge, so the order is paid as soon as it is placed.
+        const placed: Order =
+          priced.totalMinor === 0
+            ? {
+                ...priced,
+                id,
+                status: "completed",
+                paymentStatus: "paid",
+                createdAt,
+                expiresAt,
+                payments: [],
+              }
+            : {
+                ...priced,
+                id,
+                status: "pending",
+                paymentStatus: "processing",
+                createdAt,
+                expiresAt,
+                payments: [newCharge(id, priced.totalMinor, createdAt)],
+              };
 
         await store.insertOrder(placed, idempotencyKey ?? null);
         await store.reserveStock(placed.lines);
 
         if (couponId) {
           await store.markCouponUsed(couponId, placed.id);
+        }
+
+        for (const attempt of placed.payments) {
+          await store.insertPaymentAttempt(attempt);
         }
 
         return placed;
@@ -170,6 +211,13 @@ export const createOrdersService = ({
       currency: order.currency,
       totalMinor: order.totalMinor,
     });
+
+    // Only once committed, so a worker never looks for an attempt that
+    // isn't saved yet. The customer gets the answer without waiting for
+    // the charge, and follows it on the order's page.
+    for (const attempt of order.payments) {
+      await paymentsProducer.send(attempt.id);
+    }
 
     return { order, created: true };
   };

@@ -4,6 +4,11 @@ import type {
 } from "../../infrastructure/database/database.types.js";
 import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
+import {
+  findPaymentAttempts,
+  insertPaymentAttempt,
+} from "../payments/payments.repository.postgres.js";
+import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { ProductCategory } from "../products/products.types.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
 import type {
@@ -160,7 +165,11 @@ const mapItemRow = (row: OrderItemRow): OrderLine => ({
   totalMinor: row.total_minor,
 });
 
-const mapOrderRow = (row: OrderRow, items: OrderItemRow[]): Order => ({
+const mapOrderRow = (
+  row: OrderRow,
+  items: OrderItemRow[],
+  payments: PaymentAttempt[],
+): Order => ({
   id: row.id,
   customerId: row.customer_id,
   customerEmail: row.customer_email,
@@ -186,6 +195,7 @@ const mapOrderRow = (row: OrderRow, items: OrderItemRow[]): Order => ({
   paymentStatus: row.payment_status,
   expiresAt: row.expires_at,
   createdAt: row.created_at,
+  payments,
 });
 
 const createStore = (db: Queryable): OrdersStore => ({
@@ -361,8 +371,10 @@ const createStore = (db: Queryable): OrdersStore => ({
     );
   },
 
+  insertPaymentAttempt: (attempt) => insertPaymentAttempt(db, attempt),
+
   findOrderById: async (orderId) => {
-    const [orderResult, itemsResult] = await Promise.all([
+    const [orderResult, itemsResult, payments] = await Promise.all([
       db.query<OrderRow>(
         `
           SELECT orders.id, orders.customer_id,
@@ -393,10 +405,11 @@ const createStore = (db: Queryable): OrdersStore => ({
         `,
         [orderId],
       ),
+      findPaymentAttempts(db, orderId),
     ]);
     const row = orderResult.rows[0];
 
-    return row ? mapOrderRow(row, itemsResult.rows) : null;
+    return row ? mapOrderRow(row, itemsResult.rows, payments) : null;
   },
 
   findOrderIdByIdempotencyKey: async (key) => {

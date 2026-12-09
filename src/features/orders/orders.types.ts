@@ -1,3 +1,4 @@
+import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { Product, ProductCategory } from "../products/products.types.js";
 
 export type Country = "GB" | "IE";
@@ -109,6 +110,8 @@ export type Order = PricedOrder & {
   // When it stops waiting for payment, if still unpaid.
   expiresAt: Date;
   createdAt: Date;
+  // Every try to charge or refund it, oldest first.
+  payments: PaymentAttempt[];
 };
 
 export type OrdersListQuery = {
