@@ -1,14 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { Queue } from "bullmq";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../../app.js";
+import { PAYMENTS_QUEUE } from "../../features/payments/payments.queue.js";
+import type { PaymentJob } from "../../features/payments/payments.types.js";
 import { createTestContainer } from "../helpers/createTestContainer.js";
 import { resetDatabase } from "../helpers/resetDatabase.js";
 
 const container = createTestContainer();
 const app = createApp(container);
 const { database } = container.infrastructure;
+
+// No worker runs here: the jobs the API adds stay in the queue to be
+// looked at.
+const paymentsQueue = new Queue<PaymentJob>(PAYMENTS_QUEUE, {
+  connection: { url: container.config.queue.url },
+});
+
+const queuedAttemptIds = async () =>
+  (await paymentsQueue.getWaiting()).map((job) => job.data.attemptId);
 
 const OLIVER = "oliver.bennett@example.com"; // GB, pays GBP
 const SEAN = "sean.obrien@example.com"; // IE, pays GBP
@@ -88,10 +100,14 @@ describe("Orders API", () => {
 
   beforeEach(async () => {
     await resetDatabase(database);
+    await paymentsQueue.obliterate({ force: true });
     await seed();
   });
 
   afterAll(async () => {
+    await paymentsQueue.obliterate({ force: true });
+    await paymentsQueue.close();
+    await container.features.payments.close();
     await database.close();
     await container.infrastructure.redis.close();
   });
@@ -275,7 +291,7 @@ describe("Orders API", () => {
       );
       expect(response.body).toMatchObject({
         status: "pending",
-        paymentStatus: "pending",
+        paymentStatus: "processing",
         currency: "GBP",
         coupon: { code: "WELCOME10" },
         totalMinor: 111023, // 107784 for the tables + 3239 for the lamp
@@ -293,6 +309,44 @@ describe("Orders API", () => {
       expect(await stockOf("prod_001")).toBe(2);
       expect(await stockOf("prod_008")).toBe(29);
       expect(await couponUsedBy("WELCOME10")).toBe(response.body.id);
+    });
+
+    it("asks for the total to be charged, and queues the charge", async () => {
+      const response = await place(body());
+
+      expect(response.status).toBe(201);
+      expect(response.body.payments).toEqual([
+        {
+          id: expect.any(String),
+          kind: "charge",
+          status: "requested",
+          amountMinor: response.body.totalMinor,
+          failureReason: null,
+          createdAt: response.body.createdAt,
+          completedAt: null,
+        },
+      ]);
+      expect(await queuedAttemptIds()).toEqual([response.body.payments[0].id]);
+    });
+
+    it("pays at once for an order a coupon makes free", async () => {
+      await database.query(`
+        INSERT INTO discount_coupons (
+          id, customer_id, code, expired, discount_percentage, category
+        )
+        VALUES ('${randomUUID()}', 'cust_001', 'FREE100', false, 100, NULL)
+      `);
+
+      const response = await place(body(undefined, { couponCode: "FREE100" }));
+
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({
+        totalMinor: 0,
+        status: "completed",
+        paymentStatus: "paid",
+        payments: [],
+      });
+      expect(await queuedAttemptIds()).toEqual([]);
     });
 
     it("reads back the same order, items in the order given", async () => {
@@ -388,6 +442,7 @@ describe("Orders API", () => {
       expect(again.body).toEqual(first.body);
       expect(await orderCount()).toBe(1);
       expect(await stockOf("prod_008")).toBe(29);
+      expect(await queuedAttemptIds()).toHaveLength(1);
     });
 
     it("places one order when the same attempt arrives twice at once", async () => {
@@ -475,7 +530,7 @@ describe("Orders API", () => {
         discountMinor: 5590,
         totalMinor: 60370,
         status: "pending",
-        paymentStatus: "pending",
+        paymentStatus: "processing",
         expiresAt: expect.any(String),
         createdAt: expect.any(String),
       });
