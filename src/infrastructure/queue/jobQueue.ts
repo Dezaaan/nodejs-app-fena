@@ -20,8 +20,20 @@ import type { Logger } from "../createLogger.js";
 // (see startJobWorker's deadLetter).
 
 export type JobQueue<Data> = {
-  // Adding a job with the id of one already queued does nothing.
+  // Adding a job with the id of one already queued does nothing. That holds
+  // until the job is removed: a queue whose jobs may be added again (sent
+  // again from a dead-letter queue, or queued again from an outbox) removes
+  // them when they finish (removeOnComplete and removeOnFail).
   add(jobId: string, data: Data): Promise<void>;
+
+  // Removes a job that is waiting or failed; nothing if there is none.
+  remove(jobId: string): Promise<void>;
+
+  // Adds a job with `data` every `everyMs`; one worker of the queue runs
+  // each. The schedule is kept in Redis, so it goes on across restarts, and
+  // setting up the same schedulerId again replaces it instead of adding a
+  // second one, so every worker may set it up when it starts.
+  schedule(schedulerId: string, everyMs: number, data: Data): Promise<void>;
 
   // Removes every job, for tests.
   clear(): Promise<void>;
@@ -139,6 +151,21 @@ export const createJobQueue = <Data>({
   return {
     add: async (jobId, data) => {
       await withTimeout(getQueue().add(name, data, { jobId }), ADD_TIMEOUT_MS);
+    },
+
+    remove: async (jobId) => {
+      await withTimeout(getQueue().remove(jobId), ADD_TIMEOUT_MS);
+    },
+
+    schedule: async (schedulerId, everyMs, data) => {
+      await withTimeout(
+        getQueue().upsertJobScheduler(
+          schedulerId,
+          { every: everyMs },
+          { name: schedulerId, data },
+        ),
+        ADD_TIMEOUT_MS,
+      );
     },
 
     clear: async () => {
