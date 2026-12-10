@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../../app.js";
 import { EMAILS_QUEUE } from "../../features/emails/emails.queue.js";
+import { createSimulatedEmailSender } from "../../features/emails/simulatedEmailSender.js";
 import type { EmailJob } from "../../features/emails/emails.types.js";
 import { PAYMENTS_QUEUE } from "../../features/payments/payments.queue.js";
 import type { PaymentJob } from "../../features/payments/payments.types.js";
@@ -695,6 +696,100 @@ describe("Orders API", () => {
         status: "sent",
         sentAt: sentAt.toISOString(),
       });
+    });
+  });
+
+  describe("GET /orders/:orderId/confirmation-email", () => {
+    const confirmationOf = (orderId: string) =>
+      request(app).get(`/api/v1/orders/${orderId}/confirmation-email`);
+
+    // An order a coupon makes free: paid at once, its email pending.
+    const placePaidOrder = async () => {
+      await database.query(`
+        INSERT INTO discount_coupons (
+          id, customer_id, code, expired, discount_percentage, category
+        )
+        VALUES ('${randomUUID()}', 'cust_001', 'FREE100', false, 100, NULL)
+      `);
+      const placed = await place(body(undefined, { couponCode: "FREE100" }));
+      return placed.body as { id: string };
+    };
+
+    // What the emails worker does: the simulated server gets the email,
+    // and its row is marked sent.
+    const sendConfirmation = async (orderId: string, sentAt: Date) => {
+      const { rows } = await database.query<{ id: string }>(
+        "SELECT id FROM email_notifications WHERE order_id = $1",
+        [orderId],
+      );
+      const emailId = rows[0]!.id;
+      await createSimulatedEmailSender({
+        storage: container.infrastructure.storage,
+        from: "orders@example.com",
+        failureRate: 0,
+        sleep: async () => {},
+      }).send({
+        id: emailId,
+        to: OLIVER,
+        subject: "Order confirmed",
+        text: "Thank you for your order.\nTotal paid: £0.00",
+      });
+      await database.query(
+        `
+          UPDATE email_notifications
+          SET status = 'sent', sent_at = $2
+          WHERE id = $1
+        `,
+        [emailId, sentAt],
+      );
+      return emailId;
+    };
+
+    it("shows the email as the customer received it", async () => {
+      const order = await placePaidOrder();
+      const sentAt = new Date("2026-12-10T15:30:00Z");
+      const emailId = await sendConfirmation(order.id, sentAt);
+
+      const response = await confirmationOf(order.id);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        id: emailId,
+        from: "orders@example.com",
+        to: OLIVER,
+        subject: "Order confirmed",
+        sentAt: sentAt.toISOString(),
+        text: "Thank you for your order.\nTotal paid: £0.00",
+      });
+    });
+
+    it("answers 404 while the email is on its way", async () => {
+      const order = await placePaidOrder();
+
+      const response = await confirmationOf(order.id);
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("EMAIL_NOT_SENT");
+    });
+
+    it("answers 404 for an order not paid yet", async () => {
+      const placed = await place(body());
+
+      const response = await confirmationOf(placed.body.id);
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("EMAIL_NOT_SENT");
+    });
+
+    it("answers 404 for an unknown order", async () => {
+      const response = await confirmationOf(randomUUID());
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
+    });
+
+    it("answers 400 for an id that isn't a UUID", async () => {
+      expect((await confirmationOf("abc")).status).toBe(400);
     });
   });
 
