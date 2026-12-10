@@ -138,6 +138,13 @@ const orderRow = async (orderId: string) =>
     )
   ).rows[0]!;
 
+const completedOrdersCount = async () =>
+  (
+    await database.query<{ completed_orders_count: number }>(
+      "SELECT completed_orders_count FROM customers WHERE id = 'cust_001'",
+    )
+  ).rows[0]!.completed_orders_count;
+
 // Answers with each of `answers` in turn, then keeps giving the last one;
 // an Error is thrown, as when the provider gives no answer.
 const providerAnswering = (...answers: (ChargeResult | Error)[]) => {
@@ -210,6 +217,7 @@ describe("payments worker", () => {
       status: "completed",
       payment_status: "paid",
     });
+    expect(await completedOrdersCount()).toBe(1);
     expect(provider.charge).toHaveBeenCalledWith({
       idempotencyKey: attemptId,
       orderId,
@@ -235,6 +243,7 @@ describe("payments worker", () => {
       status: "pending",
       payment_status: "failed",
     });
+    expect(await completedOrdersCount()).toBe(0);
   });
 
   it("asks again with the same key when the provider gives no answer", async () => {
@@ -316,6 +325,7 @@ describe("payments service", () => {
 
     expect(provider.charge).toHaveBeenCalledTimes(1);
     expect((await attemptRow(attemptId)).attempts).toBe(1);
+    expect(await completedOrdersCount()).toBe(1);
   });
 
   it("fails for good when the attempt doesn't exist", async () => {
@@ -338,6 +348,7 @@ describe("payments service", () => {
       status: "abandoned",
       payment_status: "expired",
     });
+    expect(await completedOrdersCount()).toBe(0);
     expect(logger.warn).toHaveBeenCalledWith(
       "Payment answered after the order stopped waiting",
       expect.objectContaining({ attemptId, outcome: "succeeded" }),

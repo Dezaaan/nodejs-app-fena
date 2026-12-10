@@ -89,6 +89,14 @@ const couponUsedBy = async (code: string) =>
     )
   ).rows[0]!.used_by_order_id;
 
+const completedOrdersOf = async (customerId: string) =>
+  (
+    await database.query<{ completed_orders_count: number }>(
+      "SELECT completed_orders_count FROM customers WHERE id = $1",
+      [customerId],
+    )
+  ).rows[0]!.completed_orders_count;
+
 const orderCount = async () =>
   (await database.query<{ count: number }>("SELECT count(*)::int FROM orders"))
     .rows[0]!.count;
@@ -347,6 +355,13 @@ describe("Orders API", () => {
         payments: [],
       });
       expect(await queuedAttemptIds()).toEqual([]);
+      expect(await completedOrdersOf("cust_001")).toBe(1);
+    });
+
+    it("doesn't count an order as completed before it is paid", async () => {
+      await place(body());
+
+      expect(await completedOrdersOf("cust_001")).toBe(0);
     });
 
     it("reads back the same order, items in the order given", async () => {
