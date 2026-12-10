@@ -375,6 +375,7 @@ describe("Orders API", () => {
         status: "completed",
         paymentStatus: "paid",
         payments: [],
+        confirmationEmail: { status: "pending", sentAt: null },
       });
       expect(await queuedAttemptIds()).toEqual([]);
       expect(await completedOrdersOf("cust_001")).toBe(1);
@@ -393,6 +394,7 @@ describe("Orders API", () => {
     it("doesn't count an order as completed, or confirm it, before it is paid", async () => {
       const response = await place(body());
 
+      expect(response.body.confirmationEmail).toBeNull();
       expect(await completedOrdersOf("cust_001")).toBe(0);
       expect(await emailsOf(response.body.id)).toEqual([]);
       expect(await queuedEmailIds()).toEqual([]);
@@ -665,6 +667,34 @@ describe("Orders API", () => {
       const response = await request(app).get("/api/v1/orders/abc");
 
       expect(response.status).toBe(400);
+    });
+
+    it("shows the confirmation email's status, and when it was sent", async () => {
+      await database.query(`
+        INSERT INTO discount_coupons (
+          id, customer_id, code, expired, discount_percentage, category
+        )
+        VALUES ('${randomUUID()}', 'cust_001', 'FREE100', false, 100, NULL)
+      `);
+      const placed = await place(body(undefined, { couponCode: "FREE100" }));
+      const sentAt = new Date("2026-12-10T15:30:00Z");
+      await database.query(
+        `
+          UPDATE email_notifications
+          SET status = 'sent', sent_at = $2
+          WHERE order_id = $1
+        `,
+        [placed.body.id, sentAt],
+      );
+
+      const response = await request(app).get(
+        `/api/v1/orders/${placed.body.id}`,
+      );
+
+      expect(response.body.confirmationEmail).toEqual({
+        status: "sent",
+        sentAt: sentAt.toISOString(),
+      });
     });
   });
 
