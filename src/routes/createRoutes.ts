@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { AppContainer } from "../app/container.types.js";
 import { createAuthRoutes } from "../features/auth/auth.routes.js";
+import { createEmailsRoutes } from "../features/emails/emails.routes.js";
 import { createOrdersRoutes } from "../features/orders/orders.routes.js";
 import { createProductsRoutes } from "../features/products/products.routes.js";
 import { createRateLimiter } from "../shared/http/createRateLimiter.js";
@@ -8,7 +9,7 @@ import { createTrustedOriginMiddleware } from "../shared/http/trustedOriginMiddl
 
 export const createRoutes = (container: AppContainer): Router => {
   const router = Router();
-  const { auth, products, orders } = container.features;
+  const { auth, products, orders, emails } = container.features;
 
   const authRateLimiter = createRateLimiter({
     name: "auth",
@@ -37,6 +38,11 @@ export const createRoutes = (container: AppContainer): Router => {
   router.use(
     "/orders",
     createOrdersRoutes({ ordersController: orders.controller }),
+  );
+
+  router.use(
+    "/orders/:orderId/confirmation-email",
+    createEmailsRoutes({ emailsController: emails.controller }),
   );
 
   return router;

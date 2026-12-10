@@ -6,6 +6,10 @@ import type { FileStorage } from "../../infrastructure/storage/fileStorage.js";
 import { createPostgresOrdersRepository } from "../orders/orders.repository.postgres.js";
 import { startEmailsConsumer } from "./emails.consumer.js";
 import {
+  createEmailsController,
+  type EmailsController,
+} from "./emails.controller.js";
+import {
   createEmailsProducer,
   type EmailsProducer,
 } from "./emails.producer.js";
@@ -16,9 +20,13 @@ import {
 import { createPostgresEmailsRepository } from "./emails.repository.postgres.js";
 import { createEmailsService } from "./emails.service.js";
 import { createSimulatedEmailSender } from "./simulatedEmailSender.js";
+import { createSimulatedMailbox } from "./simulatedMailbox.js";
+import { createSentEmailsService } from "./sentEmails.service.js";
 
 export type EmailsFeature = {
   producer: EmailsProducer;
+  // Shows the emails customers were sent, from the simulated server.
+  controller: EmailsController;
   // Started by the emails worker process only (worker.ts emails).
   startConsumer(): JobWorker;
   // Closes the producer's queue connection, if one was opened.
@@ -77,6 +85,12 @@ export const createEmailsFeature = ({
 
   return {
     producer: createEmailsProducer({ queue, logger }),
+    controller: createEmailsController({
+      sentEmailsService: createSentEmailsService({
+        emailsRepository: createPostgresEmailsRepository({ database }),
+        mailbox: createSimulatedMailbox({ storage }),
+      }),
+    }),
     startConsumer,
     close: () => queue.close(),
   };

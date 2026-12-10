@@ -100,6 +100,33 @@ export const createPostgresEmailsRepository = ({
     return result.rowCount === 1;
   },
 
+  findOrderConfirmation: async (orderId) => {
+    const result = await database.query<{
+      email_id: string | null;
+      status: EmailStatus | null;
+      sent_at: Date | null;
+    }>(
+      `
+        SELECT email.id AS email_id, email.status, email.sent_at
+        FROM orders
+        LEFT JOIN email_notifications AS email
+          ON email.order_id = orders.id AND email.type = 'order_confirmation'
+        WHERE orders.id = $1
+      `,
+      [orderId],
+    );
+    const row = result.rows[0];
+
+    if (!row) return null;
+
+    return {
+      email:
+        row.email_id && row.status
+          ? { id: row.email_id, status: row.status, sentAt: row.sent_at }
+          : null,
+    };
+  },
+
   markDead: async (emailId, error) => {
     await database.query(
       `
