@@ -1,3 +1,4 @@
+import type { EmailStatus } from "../emails/emails.types.js";
 import type {
   PaymentAttempt,
   PaymentAttemptKind,
@@ -56,6 +57,13 @@ export type PaymentAttemptDto = {
   completedAt: string | null;
 };
 
+// pending and sending: on its way; dead: every try failed, and it waits
+// to be sent again.
+export type ConfirmationEmailDto = {
+  status: EmailStatus;
+  sentAt: string | null;
+};
+
 export type OrderResponseDto = OrderQuoteResponseDto & {
   id: string;
   status: OrderStatus;
@@ -63,6 +71,8 @@ export type OrderResponseDto = OrderQuoteResponseDto & {
   expiresAt: string;
   createdAt: string;
   payments: PaymentAttemptDto[];
+  // Null until the order is paid.
+  confirmationEmail: ConfirmationEmailDto | null;
 };
 
 export const mapPricedOrderToDto = (
@@ -116,6 +126,10 @@ export const mapOrderToDto = (order: Order): OrderResponseDto => ({
   createdAt: order.createdAt.toISOString(),
   ...mapPricedOrderToDto(order),
   payments: order.payments.map(mapPaymentAttemptToDto),
+  confirmationEmail: order.confirmationEmail && {
+    status: order.confirmationEmail.status,
+    sentAt: order.confirmationEmail.sentAt?.toISOString() ?? null,
+  },
 });
 
 // Whether a coupon is expired or used isn't sent: choosing one gets the

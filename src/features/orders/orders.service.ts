@@ -187,6 +187,7 @@ export const createOrdersService = ({
                 createdAt,
                 expiresAt,
                 payments: [],
+                confirmationEmail: { status: "pending", sentAt: null },
               }
             : {
                 ...priced,
@@ -196,6 +197,7 @@ export const createOrdersService = ({
                 createdAt,
                 expiresAt,
                 payments: [newCharge(id, priced.totalMinor, createdAt)],
+                confirmationEmail: null,
               };
 
         await store.insertOrder(placed, idempotencyKey ?? null);

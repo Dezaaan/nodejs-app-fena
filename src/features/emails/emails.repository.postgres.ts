@@ -21,6 +21,24 @@ export const insertEmail = async (
   );
 };
 
+// The order's confirmation email, if it has one yet.
+export const findConfirmationEmail = async (
+  db: Queryable,
+  orderId: string,
+): Promise<{ status: EmailStatus; sentAt: Date | null } | null> => {
+  const result = await db.query<{ status: EmailStatus; sent_at: Date | null }>(
+    `
+      SELECT status, sent_at
+      FROM email_notifications
+      WHERE order_id = $1 AND type = 'order_confirmation'
+    `,
+    [orderId],
+  );
+  const row = result.rows[0];
+
+  return row ? { status: row.status, sentAt: row.sent_at } : null;
+};
+
 type Dependencies = {
   database: Database;
 };

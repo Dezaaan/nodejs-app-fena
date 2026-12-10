@@ -1,3 +1,4 @@
+import type { EmailStatus } from "../emails/emails.types.js";
 import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { Product, ProductCategory } from "../products/products.types.js";
 
@@ -112,6 +113,13 @@ export type Order = PricedOrder & {
   createdAt: Date;
   // Every try to charge or refund it, oldest first.
   payments: PaymentAttempt[];
+  // The email sent once it is paid; null until then.
+  confirmationEmail: ConfirmationEmail | null;
+};
+
+export type ConfirmationEmail = {
+  status: EmailStatus;
+  sentAt: Date | null;
 };
 
 // What deciding whether an order may be paid for needs.

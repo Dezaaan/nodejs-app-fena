@@ -44,6 +44,7 @@ const ORDER: Order = {
   expiresAt: new Date("2026-12-10T15:40:00Z"),
   createdAt: new Date("2026-12-10T15:30:00Z"),
   payments: [],
+  confirmationEmail: { status: "sending", sentAt: null },
 };
 
 describe("order confirmation email", () => {

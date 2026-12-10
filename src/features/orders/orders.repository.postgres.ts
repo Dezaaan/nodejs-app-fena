@@ -4,7 +4,10 @@ import type {
 } from "../../infrastructure/database/database.types.js";
 import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
-import { insertEmail } from "../emails/emails.repository.postgres.js";
+import {
+  findConfirmationEmail,
+  insertEmail,
+} from "../emails/emails.repository.postgres.js";
 import {
   findPaymentAttempts,
   insertPaymentAttempt,
@@ -14,6 +17,7 @@ import type { ProductCategory } from "../products/products.types.js";
 import { countCompletedOrder } from "./customerOrderCounts.postgres.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
 import type {
+  ConfirmationEmail,
   Country,
   Coupon,
   Currency,
@@ -171,6 +175,7 @@ const mapOrderRow = (
   row: OrderRow,
   items: OrderItemRow[],
   payments: PaymentAttempt[],
+  confirmationEmail: ConfirmationEmail | null,
 ): Order => ({
   id: row.id,
   customerId: row.customer_id,
@@ -198,6 +203,7 @@ const mapOrderRow = (
   expiresAt: row.expires_at,
   createdAt: row.created_at,
   payments,
+  confirmationEmail,
 });
 
 const createStore = (db: Queryable): OrdersStore => ({
@@ -421,9 +427,10 @@ const createStore = (db: Queryable): OrdersStore => ({
   },
 
   findOrderById: async (orderId) => {
-    const [orderResult, itemsResult, payments] = await Promise.all([
-      db.query<OrderRow>(
-        `
+    const [orderResult, itemsResult, payments, confirmationEmail] =
+      await Promise.all([
+        db.query<OrderRow>(
+          `
           SELECT orders.id, orders.customer_id,
             customers.email AS customer_email,
             orders.delivery_country, orders.currency, orders.vat_rate,
@@ -440,23 +447,26 @@ const createStore = (db: Queryable): OrdersStore => ({
             AND coupon.code = orders.coupon_code
           WHERE orders.id = $1
         `,
-        [orderId],
-      ),
-      db.query<OrderItemRow>(
-        `
+          [orderId],
+        ),
+        db.query<OrderItemRow>(
+          `
           SELECT product_id, product_name, product_category, unit_price_minor,
             quantity, subtotal_minor, discount_minor, vat_minor, total_minor
           FROM order_items
           WHERE order_id = $1
           ORDER BY line_number
         `,
-        [orderId],
-      ),
-      findPaymentAttempts(db, orderId),
-    ]);
+          [orderId],
+        ),
+        findPaymentAttempts(db, orderId),
+        findConfirmationEmail(db, orderId),
+      ]);
     const row = orderResult.rows[0];
 
-    return row ? mapOrderRow(row, itemsResult.rows, payments) : null;
+    return row
+      ? mapOrderRow(row, itemsResult.rows, payments, confirmationEmail)
+      : null;
   },
 
   findOrderIdByIdempotencyKey: async (key) => {
