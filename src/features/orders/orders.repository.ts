@@ -40,6 +40,9 @@ export type OrdersStore = {
 
   markCouponUsed(couponId: string, orderId: string): Promise<void>;
 
+  // The order was paid: its customer has one more completed order.
+  countCompletedOrder(orderId: string): Promise<void>;
+
   // Saves an attempt for the payments worker to carry out (the outbox).
   insertPaymentAttempt(attempt: PaymentAttempt): Promise<void>;
 

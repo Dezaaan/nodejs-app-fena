@@ -200,6 +200,10 @@ export const createOrdersService = ({
           await store.markCouponUsed(couponId, placed.id);
         }
 
+        if (placed.status === "completed") {
+          await store.countCompletedOrder(placed.id);
+        }
+
         for (const attempt of placed.payments) {
           await store.insertPaymentAttempt(attempt);
         }

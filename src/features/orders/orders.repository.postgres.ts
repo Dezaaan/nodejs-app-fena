@@ -10,6 +10,7 @@ import {
 } from "../payments/payments.repository.postgres.js";
 import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { ProductCategory } from "../products/products.types.js";
+import { countCompletedOrder } from "./customerOrderCounts.postgres.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
 import type {
   Country,
@@ -370,6 +371,8 @@ const createStore = (db: Queryable): OrdersStore => ({
       [couponId, orderId],
     );
   },
+
+  countCompletedOrder: (orderId) => countCompletedOrder(db, orderId),
 
   insertPaymentAttempt: (attempt) => insertPaymentAttempt(db, attempt),
 
