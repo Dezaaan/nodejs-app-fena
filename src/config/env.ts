@@ -49,6 +49,16 @@ const envSchema = z.object({
   PAYMENT_MIN_LATENCY_MS: z.coerce.number().int().nonnegative().default(500),
   PAYMENT_MAX_LATENCY_MS: z.coerce.number().int().nonnegative().default(2000),
 
+  // Emails one emails worker process sends at the same time.
+  EMAILS_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
+
+  // The simulated email server: the share of tries it fails (0 to 1). A
+  // failed try is retried, so emails still go out.
+  EMAIL_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0.1),
+
+  // The sender of the emails customers get.
+  EMAIL_FROM: z.email().default("orders@example.com"),
+
   CLIENT_ORIGIN: z.url(),
 
   TRUST_PROXY_HOPS: z.coerce.number().int().nonnegative().default(0),

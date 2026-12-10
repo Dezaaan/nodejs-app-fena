@@ -4,6 +4,7 @@
 // Each queue has its own consumer, and a process runs the ones named when
 // it starts, so each queue's workers scale on their own:
 //   node dist/worker.js payments   only payments
+//   node dist/worker.js emails     only emails
 //   node dist/worker.js            every queue (handy on one machine)
 import type { AppContainer } from "./app/container.types.js";
 import { createContainer } from "./app/container.js";
@@ -19,6 +20,7 @@ const SHUTDOWN_TIMEOUT_MS = 30_000;
 
 const CONSUMERS: Record<string, (container: AppContainer) => JobWorker> = {
   payments: (container) => container.features.payments.startConsumer(),
+  emails: (container) => container.features.emails.startConsumer(),
 };
 
 // The queues named on the command line, or all of them.
@@ -75,6 +77,7 @@ const start = async (): Promise<void> => {
         database.close(),
         redis.close(),
         features.payments.close(),
+        features.emails.close(),
       ]);
 
       logger.info("Worker stopped successfully");

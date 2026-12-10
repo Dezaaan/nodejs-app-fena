@@ -45,6 +45,7 @@ export const startServer = ({ app, container }: StartServerDependencies) => {
         database.close(),
         redis.close(),
         features.payments.close(),
+        features.emails.close(),
       ]);
 
       logger.info("Database, Redis and queue connections closed");

@@ -1,0 +1,27 @@
+import type { EmailStatus, EmailType } from "./emails.types.js";
+
+// A claimed email: what to send, and about which order.
+export type ClaimedEmail = {
+  id: string;
+  orderId: string;
+  type: EmailType;
+};
+
+export type EmailsRepository = {
+  // Takes the email for this worker and counts the try. An email still
+  // sending is taken again: the worker that had it stopped, or a retry of
+  // its job runs. Null when there is nothing to do (see findStatus).
+  claim(emailId: string): Promise<ClaimedEmail | null>;
+
+  // Null when there is no such email.
+  findStatus(emailId: string): Promise<EmailStatus | null>;
+
+  // Keeps the error of a try that failed, for people to see.
+  recordError(emailId: string, error: string): Promise<void>;
+
+  // False when the email was already marked sent (its job ran twice).
+  markSent(emailId: string): Promise<boolean>;
+
+  // No try got through: the email waits for the redrive job.
+  markDead(emailId: string, error: string): Promise<void>;
+};
