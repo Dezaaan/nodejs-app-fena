@@ -4,6 +4,8 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../../app.js";
+import { EMAILS_QUEUE } from "../../features/emails/emails.queue.js";
+import type { EmailJob } from "../../features/emails/emails.types.js";
 import { PAYMENTS_QUEUE } from "../../features/payments/payments.queue.js";
 import type { PaymentJob } from "../../features/payments/payments.types.js";
 import { createTestContainer } from "../helpers/createTestContainer.js";
@@ -21,6 +23,22 @@ const paymentsQueue = new Queue<PaymentJob>(PAYMENTS_QUEUE, {
 
 const queuedAttemptIds = async () =>
   (await paymentsQueue.getWaiting()).map((job) => job.data.attemptId);
+
+const emailsQueue = new Queue<EmailJob>(EMAILS_QUEUE, {
+  connection: { url: container.config.queue.url },
+});
+
+const queuedEmailIds = async () =>
+  (await emailsQueue.getWaiting()).map((job) => job.data.emailId);
+
+// The order's emails, as saved for the emails worker.
+const emailsOf = async (orderId: string) =>
+  (
+    await database.query<{ id: string; type: string; status: string }>(
+      "SELECT id, type, status FROM email_notifications WHERE order_id = $1",
+      [orderId],
+    )
+  ).rows;
 
 const OLIVER = "oliver.bennett@example.com"; // GB, pays GBP
 const SEAN = "sean.obrien@example.com"; // IE, pays GBP
@@ -109,13 +127,17 @@ describe("Orders API", () => {
   beforeEach(async () => {
     await resetDatabase(database);
     await paymentsQueue.obliterate({ force: true });
+    await emailsQueue.obliterate({ force: true });
     await seed();
   });
 
   afterAll(async () => {
     await paymentsQueue.obliterate({ force: true });
     await paymentsQueue.close();
+    await emailsQueue.obliterate({ force: true });
+    await emailsQueue.close();
     await container.features.payments.close();
+    await container.features.emails.close();
     await database.close();
     await container.infrastructure.redis.close();
   });
@@ -356,12 +378,24 @@ describe("Orders API", () => {
       });
       expect(await queuedAttemptIds()).toEqual([]);
       expect(await completedOrdersOf("cust_001")).toBe(1);
+
+      const emails = await emailsOf(response.body.id);
+      expect(emails).toEqual([
+        {
+          id: expect.any(String),
+          type: "order_confirmation",
+          status: "pending",
+        },
+      ]);
+      expect(await queuedEmailIds()).toEqual([emails[0]!.id]);
     });
 
-    it("doesn't count an order as completed before it is paid", async () => {
-      await place(body());
+    it("doesn't count an order as completed, or confirm it, before it is paid", async () => {
+      const response = await place(body());
 
       expect(await completedOrdersOf("cust_001")).toBe(0);
+      expect(await emailsOf(response.body.id)).toEqual([]);
+      expect(await queuedEmailIds()).toEqual([]);
     });
 
     it("reads back the same order, items in the order given", async () => {

@@ -71,6 +71,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups.length = 0;
+  emailsProducer.send.mockClear();
   await clearQueues();
 });
 
@@ -138,6 +139,15 @@ const orderRow = async (orderId: string) =>
       [orderId],
     )
   ).rows[0]!;
+
+// The order's emails, as saved for the emails worker.
+const emailsOf = async (orderId: string) =>
+  (
+    await database.query<{ id: string; type: string; status: string }>(
+      "SELECT id, type, status FROM email_notifications WHERE order_id = $1",
+      [orderId],
+    )
+  ).rows;
 
 const completedOrdersCount = async () =>
   (
@@ -238,6 +248,25 @@ describe("payments worker", () => {
     });
   });
 
+  it("asks for the paid order's confirmation email, and queues it", async () => {
+    const queue = startWorker(providerAnswering(SUCCEEDED));
+    const { orderId, attemptId } = await orderWithCharge();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect(await emailsOf(orderId)).toHaveLength(1);
+    });
+    const [email] = await emailsOf(orderId);
+    expect(email).toMatchObject({
+      type: "order_confirmation",
+      status: "pending",
+    });
+    await waitFor(async () => {
+      expect(emailsProducer.send).toHaveBeenCalledWith(email!.id);
+    });
+  });
+
   it("records a decline, and leaves the order waiting for another try", async () => {
     const queue = startWorker(providerAnswering(DECLINED));
     const { orderId, attemptId } = await orderWithCharge();
@@ -256,6 +285,8 @@ describe("payments worker", () => {
       payment_status: "failed",
     });
     expect(await completedOrdersCount()).toBe(0);
+    expect(await emailsOf(orderId)).toEqual([]);
+    expect(emailsProducer.send).not.toHaveBeenCalled();
   });
 
   it("asks again with the same key when the provider gives no answer", async () => {
@@ -330,7 +361,7 @@ describe("payments service", () => {
   it("doesn't ask the provider again for an attempt that has its answer", async () => {
     const provider = providerAnswering(SUCCEEDED);
     const service = serviceWith(provider);
-    const { attemptId } = await orderWithCharge();
+    const { orderId, attemptId } = await orderWithCharge();
 
     await service.process(attemptId);
     await service.process(attemptId);
@@ -338,6 +369,8 @@ describe("payments service", () => {
     expect(provider.charge).toHaveBeenCalledTimes(1);
     expect((await attemptRow(attemptId)).attempts).toBe(1);
     expect(await completedOrdersCount()).toBe(1);
+    expect(await emailsOf(orderId)).toHaveLength(1);
+    expect(emailsProducer.send).toHaveBeenCalledTimes(1);
   });
 
   it("fails for good when the attempt doesn't exist", async () => {
@@ -361,6 +394,7 @@ describe("payments service", () => {
       payment_status: "expired",
     });
     expect(await completedOrdersCount()).toBe(0);
+    expect(await emailsOf(orderId)).toEqual([]);
     expect(logger.warn).toHaveBeenCalledWith(
       "Payment answered after the order stopped waiting",
       expect.objectContaining({ attemptId, outcome: "succeeded" }),
