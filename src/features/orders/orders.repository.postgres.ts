@@ -13,6 +13,7 @@ import type {
   Order,
   OrderableProduct,
   OrderLine,
+  OrderStatus,
   OrderListItem,
   OrdersListQuery,
   PaymentStatus,
@@ -69,6 +70,7 @@ type OrderRow = AmountColumns & {
   coupon_code: string | null;
   coupon_discount_percentage: string | null;
   coupon_category: ProductCategory | null;
+  status: OrderStatus;
   payment_status: PaymentStatus;
   expires_at: Date;
   created_at: Date;
@@ -90,13 +92,14 @@ type OrderListRow = {
   item_count: number;
   discount_minor: number;
   total_minor: number;
+  status: OrderStatus;
   payment_status: PaymentStatus;
   expires_at: Date;
   created_at: Date;
 };
 
 // The conditions shared by the list's page and count queries.
-const listFilters = ({ customer, paymentStatus }: OrdersListQuery) => {
+const listFilters = ({ customer, status, paymentStatus }: OrdersListQuery) => {
   const params: unknown[] = [];
   const conditions: string[] = [];
 
@@ -104,6 +107,11 @@ const listFilters = ({ customer, paymentStatus }: OrdersListQuery) => {
     // Emails are stored lowercased, so this matches any case.
     params.push(toContainsPattern(customer));
     conditions.push(`customers.email LIKE $${params.length}`);
+  }
+
+  if (status) {
+    params.push(status);
+    conditions.push(`orders.status = $${params.length}`);
   }
 
   if (paymentStatus) {
@@ -125,6 +133,7 @@ const mapOrderListRow = (row: OrderListRow): OrderListItem => ({
   itemCount: row.item_count,
   discountMinor: row.discount_minor,
   totalMinor: row.total_minor,
+  status: row.status,
   paymentStatus: row.payment_status,
   expiresAt: row.expires_at,
   createdAt: row.created_at,
@@ -173,6 +182,7 @@ const mapOrderRow = (row: OrderRow, items: OrderItemRow[]): Order => ({
   discountMinor: row.discount_minor,
   vatMinor: row.vat_minor,
   totalMinor: row.total_minor,
+  status: row.status,
   paymentStatus: row.payment_status,
   expiresAt: row.expires_at,
   createdAt: row.created_at,
@@ -267,10 +277,12 @@ const createStore = (db: Queryable): OrdersStore => ({
         INSERT INTO orders (
           id, customer_id, delivery_country, currency, vat_rate, coupon_code,
           subtotal_minor, discount_minor, vat_minor, total_minor,
-          payment_status, expires_at, idempotency_key, created_at, updated_at
+          status, payment_status, expires_at, idempotency_key, created_at,
+          updated_at
         )
         VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+          $15
         )
       `,
       [
@@ -284,6 +296,7 @@ const createStore = (db: Queryable): OrdersStore => ({
         order.discountMinor,
         order.vatMinor,
         order.totalMinor,
+        order.status,
         order.paymentStatus,
         order.expiresAt,
         idempotencyKey,
@@ -359,8 +372,8 @@ const createStore = (db: Queryable): OrdersStore => ({
             coupon.discount_percentage AS coupon_discount_percentage,
             coupon.category AS coupon_category,
             orders.subtotal_minor, orders.discount_minor, orders.vat_minor,
-            orders.total_minor, orders.payment_status, orders.expires_at,
-            orders.created_at
+            orders.total_minor, orders.status, orders.payment_status,
+            orders.expires_at, orders.created_at
           FROM orders
           JOIN customers ON customers.id = orders.customer_id
           LEFT JOIN discount_coupons AS coupon
@@ -414,8 +427,8 @@ const createStore = (db: Queryable): OrdersStore => ({
               SELECT sum(quantity) FROM order_items
               WHERE order_items.order_id = orders.id
             )::integer AS item_count,
-            orders.discount_minor, orders.total_minor, orders.payment_status,
-            orders.expires_at, orders.created_at
+            orders.discount_minor, orders.total_minor, orders.status,
+            orders.payment_status, orders.expires_at, orders.created_at
           ${from}
           ORDER BY orders.created_at DESC, orders.id DESC
           LIMIT $${params.length + 1}

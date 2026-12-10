@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { ORDER_STATUSES, PAYMENT_STATUSES } from "./orders.types.js";
+
 // The most of one product an order may hold. An assumption, not a business
 // rule: it stops mistakes like an extra zero from placing an order.
 export const MAX_QUANTITY_PER_PRODUCT = 99;
@@ -52,5 +54,6 @@ export const ordersQuerySchema = z.object({
   page: z.coerce.number().int().positive().max(10_000).default(1),
   pageSize: z.coerce.number().int().positive().max(100).default(20),
   customer: z.string().trim().toLowerCase().min(1).max(254).optional(),
-  paymentStatus: z.enum(["pending", "paid", "expired", "refunded"]).optional(),
+  status: z.enum(ORDER_STATUSES).optional(),
+  paymentStatus: z.enum(PAYMENT_STATUSES).optional(),
 });

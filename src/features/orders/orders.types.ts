@@ -84,10 +84,27 @@ export type PricedOrder = Amounts & {
   lines: OrderLine[];
 };
 
-export type PaymentStatus = "pending" | "paid" | "expired" | "refunded";
+// How they change, and which go together: see the add-order-status
+// migration.
+export const ORDER_STATUSES = ["pending", "completed", "abandoned"] as const;
+
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export const PAYMENT_STATUSES = [
+  "pending",
+  "processing",
+  "paid",
+  "failed",
+  "expired",
+  "refund_pending",
+  "refunded",
+] as const;
+
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export type Order = PricedOrder & {
   id: string;
+  status: OrderStatus;
   paymentStatus: PaymentStatus;
   // When it stops waiting for payment, if still unpaid.
   expiresAt: Date;
@@ -100,6 +117,7 @@ export type OrdersListQuery = {
   pageSize: number;
   // Part of the customer's email, lowercased.
   customer?: string | undefined;
+  status?: OrderStatus | undefined;
   paymentStatus?: PaymentStatus | undefined;
 };
 
@@ -113,6 +131,7 @@ export type OrderListItem = {
   itemCount: number;
   discountMinor: number;
   totalMinor: number;
+  status: OrderStatus;
   paymentStatus: PaymentStatus;
   expiresAt: Date;
   createdAt: Date;
