@@ -197,6 +197,8 @@ The email server failing is temporary, so the job tries again, 5 times over abou
 
 `GET /orders/:id` has `confirmationEmail`: its `status` (`pending`, `sending`, `sent` or `dead`) and `sentAt`, or `null` before the order is paid, so the order's page can show when it has gone out.
 
+`GET /orders/:id/confirmation-email` answers with the email as the customer received it (`from`, `to`, `subject`, `sentAt` and its `text`), so the order's page can open it. It is read back from the simulated server's file, so it shows exactly what was sent; with a real email service, which keeps no copy for the app, this endpoint would go. It answers `404` `EMAIL_NOT_SENT` until the email is sent, and `ORDER_NOT_FOUND` for an unknown order.
+
 The email server is simulated ([src/features/emails/simulatedEmailSender.ts](src/features/emails/simulatedEmailSender.ts)), behind the `EmailSender` type a real one would implement. It fails 10% of tries at random (`EMAIL_FAILURE_RATE`), so retries can be seen in the logs. Instead of delivering, it writes each email to `STORAGE_DIR` as `email-<id>.eml`, which any email client opens. The sender is `EMAIL_FROM` (default `orders@example.com`).
 
 ## Background jobs
