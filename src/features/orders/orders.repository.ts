@@ -43,6 +43,10 @@ export type OrdersStore = {
   // The order was paid: its customer has one more completed order.
   countCompletedOrder(orderId: string): Promise<void>;
 
+  // Saves the order's confirmation for the emails worker to send (the
+  // outbox).
+  insertConfirmationEmail(emailId: string, orderId: string): Promise<void>;
+
   // Saves an attempt for the payments worker to carry out (the outbox).
   insertPaymentAttempt(attempt: PaymentAttempt): Promise<void>;
 

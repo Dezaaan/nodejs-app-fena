@@ -33,12 +33,14 @@ export const createFeatures = (
     logger: infrastructure.logger,
     queueUrl: config.queue.url,
     config: config.payments,
+    emailsProducer: emails.producer,
   });
 
   const orders = createOrdersFeature({
     database: infrastructure.database,
     logger: infrastructure.logger,
     paymentsProducer: payments.producer,
+    emailsProducer: emails.producer,
   });
 
   return {

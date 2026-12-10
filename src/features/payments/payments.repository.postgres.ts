@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
+
 import type {
   Database,
   Queryable,
 } from "../../infrastructure/database/database.types.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
+import { insertEmail } from "../emails/emails.repository.postgres.js";
 import { countCompletedOrder } from "../orders/customerOrderCounts.postgres.js";
 import type { Currency } from "../orders/orders.types.js";
 import type { PaymentsRepository } from "./payments.repository.js";
@@ -162,7 +165,7 @@ export const createPostgresPaymentsRepository = ({
       const orderId = attempt.rows[0]?.order_id;
 
       if (!orderId) {
-        return { answered: false, orderUpdated: false };
+        return { answered: false, orderUpdated: false, emailId: null };
       }
 
       // Only an order still waiting for this payment changes.
@@ -182,11 +185,21 @@ export const createPostgresPaymentsRepository = ({
 
       const orderUpdated = order.rowCount === 1;
 
-      if (succeeded && orderUpdated) {
-        await countCompletedOrder(client, orderId);
+      if (!succeeded || !orderUpdated) {
+        return { answered: true, orderUpdated, emailId: null };
       }
 
-      return { answered: true, orderUpdated };
+      await countCompletedOrder(client, orderId);
+
+      const emailId = randomUUID();
+
+      await insertEmail(client, {
+        id: emailId,
+        orderId,
+        type: "order_confirmation",
+      });
+
+      return { answered: true, orderUpdated, emailId };
     }),
 
   markDead: async (attemptId, error) => {

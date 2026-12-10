@@ -14,6 +14,7 @@ import type {
   ChargeResult,
   PaymentProvider,
 } from "../../features/payments/paymentProvider.js";
+import type { EmailsProducer } from "../../features/emails/emails.producer.js";
 import { startPaymentsConsumer } from "../../features/payments/payments.consumer.js";
 import {
   createPaymentsDeadLetterQueue,
@@ -162,10 +163,21 @@ const DECLINED: ChargeResult = {
   reason: "Insufficient funds",
 };
 
+// The emails the payments asked for.
+const emailsProducer = {
+  send: vi.fn<EmailsProducer["send"]>(async () => true),
+};
+
 const serviceWith = (
   paymentProvider: PaymentProvider,
   logger: Logger = createTestLogger(),
-) => createPaymentsService({ paymentsRepository, paymentProvider, logger });
+) =>
+  createPaymentsService({
+    paymentsRepository,
+    paymentProvider,
+    emailsProducer,
+    logger,
+  });
 
 // Starts a worker, and returns a queue to add jobs to. Three tries with no
 // wait between them, so the dead-letter test is quick.

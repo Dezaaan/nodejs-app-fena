@@ -1,6 +1,25 @@
-import type { Database } from "../../infrastructure/database/database.types.js";
+import type {
+  Database,
+  Queryable,
+} from "../../infrastructure/database/database.types.js";
 import type { EmailsRepository } from "./emails.repository.js";
 import type { EmailStatus, EmailType } from "./emails.types.js";
+
+// Writes a new email, pending: the emails outbox. Called in the
+// transaction that pays the order, so the order is never paid without its
+// confirmation being asked for.
+export const insertEmail = async (
+  db: Queryable,
+  email: { id: string; orderId: string; type: EmailType },
+): Promise<void> => {
+  await db.query(
+    `
+      INSERT INTO email_notifications (id, order_id, type)
+      VALUES ($1, $2, $3)
+    `,
+    [email.id, email.orderId, email.type],
+  );
+};
 
 type Dependencies = {
   database: Database;

@@ -4,6 +4,7 @@ import type {
 } from "../../infrastructure/database/database.types.js";
 import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
+import { insertEmail } from "../emails/emails.repository.postgres.js";
 import {
   findPaymentAttempts,
   insertPaymentAttempt,
@@ -373,6 +374,9 @@ const createStore = (db: Queryable): OrdersStore => ({
   },
 
   countCompletedOrder: (orderId) => countCompletedOrder(db, orderId),
+
+  insertConfirmationEmail: (emailId, orderId) =>
+    insertEmail(db, { id: emailId, orderId, type: "order_confirmation" }),
 
   insertPaymentAttempt: (attempt) => insertPaymentAttempt(db, attempt),
 
