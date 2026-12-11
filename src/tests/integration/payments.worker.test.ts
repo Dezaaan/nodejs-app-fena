@@ -164,7 +164,7 @@ const providerAnswering = (...answers: (ChargeResult | Error)[]) => {
     if (answer instanceof Error) throw answer;
     return answer;
   });
-  return { charge };
+  return { charge, refund: vi.fn() };
 };
 
 const SUCCEEDED: ChargeResult = { outcome: "succeeded", reference: "ch_123" };
