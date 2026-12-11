@@ -142,6 +142,21 @@ const orderRow = async (orderId: string) =>
     )
   ).rows[0]!;
 
+// The order's payment attempts: its charges and refunds.
+const attemptsOf = async (orderId: string) =>
+  (
+    await database.query<{
+      id: string;
+      kind: string;
+      status: string;
+      amount_minor: number;
+    }>(
+      `SELECT id, kind, status, amount_minor FROM payment_attempts
+       WHERE order_id = $1 ORDER BY created_at`,
+      [orderId],
+    )
+  ).rows;
+
 // The order's emails, as saved for the emails worker.
 const emailsOf = async (orderId: string) =>
   (
@@ -387,7 +402,7 @@ describe("payments service", () => {
     ).rejects.toBeInstanceOf(PermanentJobError);
   });
 
-  it("keeps a charge that arrives after the order expired, and leaves the order abandoned", async () => {
+  it("refunds a charge that arrives after the order expired, and leaves the order abandoned", async () => {
     const logger = createTestLogger();
     const { orderId, attemptId } = await orderWithCharge({
       status: "abandoned",
@@ -399,13 +414,21 @@ describe("payments service", () => {
     expect((await attemptRow(attemptId)).status).toBe("succeeded");
     expect(await orderRow(orderId)).toEqual({
       status: "abandoned",
-      payment_status: "expired",
+      payment_status: "refund_pending",
     });
     expect(await completedOrdersCount()).toBe(0);
     expect(await emailsOf(orderId)).toEqual([]);
+
+    const refund = (await attemptsOf(orderId)).find((a) => a.kind === "refund");
+    expect(refund).toMatchObject({ status: "requested", amount_minor: 1200 });
+    expect(paymentsProducer.send).toHaveBeenCalledWith(refund!.id);
     expect(logger.warn).toHaveBeenCalledWith(
       "Payment answered after the order stopped waiting",
-      expect.objectContaining({ attemptId, outcome: "succeeded" }),
+      expect.objectContaining({
+        attemptId,
+        outcome: "succeeded",
+        refundId: refund!.id,
+      }),
     );
   });
 });
