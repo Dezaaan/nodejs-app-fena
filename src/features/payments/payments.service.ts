@@ -1,5 +1,6 @@
 import type { Logger } from "../../infrastructure/createLogger.js";
 import { PermanentJobError } from "../../infrastructure/queue/jobQueue.js";
+import type { EmailsProducer } from "../emails/emails.producer.js";
 import type { PaymentProvider } from "./paymentProvider.js";
 import type { PaymentsRepository } from "./payments.repository.js";
 
@@ -16,6 +17,7 @@ export type PaymentsService = {
 type Dependencies = {
   paymentsRepository: PaymentsRepository;
   paymentProvider: PaymentProvider;
+  emailsProducer: EmailsProducer;
   logger: Logger;
 };
 
@@ -25,6 +27,7 @@ const messageOf = (error: unknown) =>
 export const createPaymentsService = ({
   paymentsRepository,
   paymentProvider,
+  emailsProducer,
   logger,
 }: Dependencies): PaymentsService => {
   const process = async (attemptId: string): Promise<void> => {
@@ -72,10 +75,8 @@ export const createPaymentsService = ({
       throw error;
     }
 
-    const { answered, orderUpdated } = await paymentsRepository.completeCharge(
-      attempt.id,
-      result,
-    );
+    const { answered, orderUpdated, emailId } =
+      await paymentsRepository.completeCharge(attempt.id, result);
 
     if (!answered) {
       logger.info("Payment attempt already answered", { attemptId });
@@ -105,6 +106,13 @@ export const createPaymentsService = ({
         ...(result.outcome === "declined" && { reason: result.reason }),
       },
     );
+
+    // Only once the payment is committed, and never holding it up: if the
+    // email can't be queued, the payment stands and the outbox relay
+    // queues the email later.
+    if (emailId) {
+      await emailsProducer.send(emailId);
+    }
   };
 
   return {

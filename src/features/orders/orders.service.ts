@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Logger } from "../../infrastructure/createLogger.js";
+import type { EmailsProducer } from "../emails/emails.producer.js";
 import type { PaymentsProducer } from "../payments/payments.producer.js";
 import type { PaymentAttempt } from "../payments/payments.types.js";
 import {
@@ -72,6 +73,7 @@ export type OrdersService = {
 type Dependencies = {
   ordersRepository: OrdersRepository;
   paymentsProducer: PaymentsProducer;
+  emailsProducer: EmailsProducer;
   logger: Logger;
   now?: () => Date;
 };
@@ -95,6 +97,7 @@ const newCharge = (
 export const createOrdersService = ({
   ordersRepository,
   paymentsProducer,
+  emailsProducer,
   logger,
   now = () => new Date(),
 }: Dependencies): OrdersService => {
@@ -158,6 +161,8 @@ export const createOrdersService = ({
     }
 
     let order: Order;
+    // The confirmation's id, used if the order is paid as soon as placed.
+    const confirmationId = randomUUID();
 
     try {
       // Stock and coupon are checked and taken in one transaction, with
@@ -182,6 +187,7 @@ export const createOrdersService = ({
                 createdAt,
                 expiresAt,
                 payments: [],
+                confirmationEmail: { status: "pending", sentAt: null },
               }
             : {
                 ...priced,
@@ -191,6 +197,7 @@ export const createOrdersService = ({
                 createdAt,
                 expiresAt,
                 payments: [newCharge(id, priced.totalMinor, createdAt)],
+                confirmationEmail: null,
               };
 
         await store.insertOrder(placed, idempotencyKey ?? null);
@@ -198,6 +205,12 @@ export const createOrdersService = ({
 
         if (couponId) {
           await store.markCouponUsed(couponId, placed.id);
+        }
+
+        // Paid already: counted, and its confirmation saved (the outbox).
+        if (placed.status === "completed") {
+          await store.countCompletedOrder(placed.id);
+          await store.insertConfirmationEmail(confirmationId, placed.id);
         }
 
         for (const attempt of placed.payments) {
@@ -228,6 +241,10 @@ export const createOrdersService = ({
     // the charge, and follows it on the order's page.
     for (const attempt of order.payments) {
       await paymentsProducer.send(attempt.id);
+    }
+
+    if (order.status === "completed") {
+      await emailsProducer.send(confirmationId);
     }
 
     return { order, created: true };

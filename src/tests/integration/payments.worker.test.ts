@@ -14,6 +14,7 @@ import type {
   ChargeResult,
   PaymentProvider,
 } from "../../features/payments/paymentProvider.js";
+import type { EmailsProducer } from "../../features/emails/emails.producer.js";
 import { startPaymentsConsumer } from "../../features/payments/payments.consumer.js";
 import {
   createPaymentsDeadLetterQueue,
@@ -70,6 +71,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups.length = 0;
+  emailsProducer.send.mockClear();
   await clearQueues();
 });
 
@@ -138,6 +140,22 @@ const orderRow = async (orderId: string) =>
     )
   ).rows[0]!;
 
+// The order's emails, as saved for the emails worker.
+const emailsOf = async (orderId: string) =>
+  (
+    await database.query<{ id: string; type: string; status: string }>(
+      "SELECT id, type, status FROM email_notifications WHERE order_id = $1",
+      [orderId],
+    )
+  ).rows;
+
+const completedOrdersCount = async () =>
+  (
+    await database.query<{ completed_orders_count: number }>(
+      "SELECT completed_orders_count FROM customers WHERE id = 'cust_001'",
+    )
+  ).rows[0]!.completed_orders_count;
+
 // Answers with each of `answers` in turn, then keeps giving the last one;
 // an Error is thrown, as when the provider gives no answer.
 const providerAnswering = (...answers: (ChargeResult | Error)[]) => {
@@ -155,10 +173,21 @@ const DECLINED: ChargeResult = {
   reason: "Insufficient funds",
 };
 
+// The emails the payments asked for.
+const emailsProducer = {
+  send: vi.fn<EmailsProducer["send"]>(async () => true),
+};
+
 const serviceWith = (
   paymentProvider: PaymentProvider,
   logger: Logger = createTestLogger(),
-) => createPaymentsService({ paymentsRepository, paymentProvider, logger });
+) =>
+  createPaymentsService({
+    paymentsRepository,
+    paymentProvider,
+    emailsProducer,
+    logger,
+  });
 
 // Starts a worker, and returns a queue to add jobs to. Three tries with no
 // wait between them, so the dead-letter test is quick.
@@ -210,11 +239,31 @@ describe("payments worker", () => {
       status: "completed",
       payment_status: "paid",
     });
+    expect(await completedOrdersCount()).toBe(1);
     expect(provider.charge).toHaveBeenCalledWith({
       idempotencyKey: attemptId,
       orderId,
       amountMinor: 1200,
       currency: "GBP",
+    });
+  });
+
+  it("asks for the paid order's confirmation email, and queues it", async () => {
+    const queue = startWorker(providerAnswering(SUCCEEDED));
+    const { orderId, attemptId } = await orderWithCharge();
+
+    await queue.add(attemptId, { attemptId });
+
+    await waitFor(async () => {
+      expect(await emailsOf(orderId)).toHaveLength(1);
+    });
+    const [email] = await emailsOf(orderId);
+    expect(email).toMatchObject({
+      type: "order_confirmation",
+      status: "pending",
+    });
+    await waitFor(async () => {
+      expect(emailsProducer.send).toHaveBeenCalledWith(email!.id);
     });
   });
 
@@ -235,6 +284,9 @@ describe("payments worker", () => {
       status: "pending",
       payment_status: "failed",
     });
+    expect(await completedOrdersCount()).toBe(0);
+    expect(await emailsOf(orderId)).toEqual([]);
+    expect(emailsProducer.send).not.toHaveBeenCalled();
   });
 
   it("asks again with the same key when the provider gives no answer", async () => {
@@ -309,13 +361,16 @@ describe("payments service", () => {
   it("doesn't ask the provider again for an attempt that has its answer", async () => {
     const provider = providerAnswering(SUCCEEDED);
     const service = serviceWith(provider);
-    const { attemptId } = await orderWithCharge();
+    const { orderId, attemptId } = await orderWithCharge();
 
     await service.process(attemptId);
     await service.process(attemptId);
 
     expect(provider.charge).toHaveBeenCalledTimes(1);
     expect((await attemptRow(attemptId)).attempts).toBe(1);
+    expect(await completedOrdersCount()).toBe(1);
+    expect(await emailsOf(orderId)).toHaveLength(1);
+    expect(emailsProducer.send).toHaveBeenCalledTimes(1);
   });
 
   it("fails for good when the attempt doesn't exist", async () => {
@@ -338,6 +393,8 @@ describe("payments service", () => {
       status: "abandoned",
       payment_status: "expired",
     });
+    expect(await completedOrdersCount()).toBe(0);
+    expect(await emailsOf(orderId)).toEqual([]);
     expect(logger.warn).toHaveBeenCalledWith(
       "Payment answered after the order stopped waiting",
       expect.objectContaining({ attemptId, outcome: "succeeded" }),

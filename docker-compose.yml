@@ -146,6 +146,29 @@ services:
       - postgres
       - redis-queue
 
+  # Sends the emails the payments workers ask for. Scales on its own:
+  #   docker compose --profile scaling up -d --scale emails-worker=2 emails-worker
+  emails-worker:
+    build: .
+    profiles: ["scaling"]
+    command: ["node", "dist/worker.js", "emails"]
+    env_file:
+      - path: .env.load
+        required: false
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/nodejs_app_fena_load
+      REDIS_URL: redis://redis:6379/2
+      QUEUE_REDIS_URL: redis://redis-queue:6379/2
+    # The simulated email server writes the emails here.
+    volumes:
+      - fena_storage_data:/app/storage/files
+    # The image's check calls the API's /health; the worker serves no HTTP.
+    healthcheck:
+      disable: true
+    depends_on:
+      - postgres
+      - redis-queue
+
   # Spreads requests across the API copies: http://localhost:3200
   nginx:
     image: nginx:1.29

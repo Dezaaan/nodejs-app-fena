@@ -26,6 +26,13 @@ export type AppConfig = {
     minLatencyMs: number;
     maxLatencyMs: number;
   };
+  emails: {
+    workerConcurrency: number;
+    failureRate: number;
+    minLatencyMs: number;
+    maxLatencyMs: number;
+    from: string;
+  };
   cors: {
     origin: string;
   };
@@ -69,6 +76,13 @@ export const createConfig = (env: Env): AppConfig => ({
     failureRate: env.PAYMENT_FAILURE_RATE,
     minLatencyMs: env.PAYMENT_MIN_LATENCY_MS,
     maxLatencyMs: env.PAYMENT_MAX_LATENCY_MS,
+  },
+  emails: {
+    workerConcurrency: env.EMAILS_WORKER_CONCURRENCY,
+    failureRate: env.EMAIL_FAILURE_RATE,
+    minLatencyMs: env.EMAIL_MIN_LATENCY_MS,
+    maxLatencyMs: env.EMAIL_MAX_LATENCY_MS,
+    from: env.EMAIL_FROM,
   },
   cors: {
     // Normalized (no trailing slash) so it matches the browser's Origin header.

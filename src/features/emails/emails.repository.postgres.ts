@@ -1,0 +1,141 @@
+import type {
+  Database,
+  Queryable,
+} from "../../infrastructure/database/database.types.js";
+import type { EmailsRepository } from "./emails.repository.js";
+import type { EmailStatus, EmailType } from "./emails.types.js";
+
+// Writes a new email, pending: the emails outbox. Called in the
+// transaction that pays the order, so the order is never paid without its
+// confirmation being asked for.
+export const insertEmail = async (
+  db: Queryable,
+  email: { id: string; orderId: string; type: EmailType },
+): Promise<void> => {
+  await db.query(
+    `
+      INSERT INTO email_notifications (id, order_id, type)
+      VALUES ($1, $2, $3)
+    `,
+    [email.id, email.orderId, email.type],
+  );
+};
+
+// The order's confirmation email, if it has one yet.
+export const findConfirmationEmail = async (
+  db: Queryable,
+  orderId: string,
+): Promise<{ status: EmailStatus; sentAt: Date | null } | null> => {
+  const result = await db.query<{ status: EmailStatus; sent_at: Date | null }>(
+    `
+      SELECT status, sent_at
+      FROM email_notifications
+      WHERE order_id = $1 AND type = 'order_confirmation'
+    `,
+    [orderId],
+  );
+  const row = result.rows[0];
+
+  return row ? { status: row.status, sentAt: row.sent_at } : null;
+};
+
+type Dependencies = {
+  database: Database;
+};
+
+export const createPostgresEmailsRepository = ({
+  database,
+}: Dependencies): EmailsRepository => ({
+  claim: async (emailId) => {
+    const result = await database.query<{
+      id: string;
+      order_id: string;
+      type: EmailType;
+    }>(
+      `
+        UPDATE email_notifications
+        SET status = 'sending', attempts = attempts + 1,
+          updated_at = current_timestamp
+        WHERE id = $1 AND status IN ('pending', 'sending')
+        RETURNING id, order_id, type
+      `,
+      [emailId],
+    );
+    const row = result.rows[0];
+
+    return row ? { id: row.id, orderId: row.order_id, type: row.type } : null;
+  },
+
+  findStatus: async (emailId) => {
+    const result = await database.query<{ status: EmailStatus }>(
+      "SELECT status FROM email_notifications WHERE id = $1",
+      [emailId],
+    );
+
+    return result.rows[0]?.status ?? null;
+  },
+
+  recordError: async (emailId, error) => {
+    await database.query(
+      `
+        UPDATE email_notifications
+        SET last_error = $2, updated_at = current_timestamp
+        WHERE id = $1 AND status = 'sending'
+      `,
+      [emailId, error],
+    );
+  },
+
+  markSent: async (emailId) => {
+    const result = await database.query(
+      `
+        UPDATE email_notifications
+        SET status = 'sent', sent_at = current_timestamp,
+          updated_at = current_timestamp
+        WHERE id = $1 AND status = 'sending'
+      `,
+      [emailId],
+    );
+
+    return result.rowCount === 1;
+  },
+
+  findOrderConfirmation: async (orderId) => {
+    const result = await database.query<{
+      email_id: string | null;
+      status: EmailStatus | null;
+      sent_at: Date | null;
+    }>(
+      `
+        SELECT email.id AS email_id, email.status, email.sent_at
+        FROM orders
+        LEFT JOIN email_notifications AS email
+          ON email.order_id = orders.id AND email.type = 'order_confirmation'
+        WHERE orders.id = $1
+      `,
+      [orderId],
+    );
+    const row = result.rows[0];
+
+    if (!row) return null;
+
+    return {
+      email:
+        row.email_id && row.status
+          ? { id: row.email_id, status: row.status, sentAt: row.sent_at }
+          : null,
+    };
+  },
+
+  markDead: async (emailId, error) => {
+    await database.query(
+      `
+        UPDATE email_notifications
+        SET status = 'dead', dead_at = current_timestamp, last_error = $2,
+          updated_at = current_timestamp
+        WHERE id = $1 AND status IN ('pending', 'sending')
+      `,
+      [emailId, error],
+    );
+  },
+});

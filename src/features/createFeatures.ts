@@ -1,6 +1,7 @@
 import type { AppConfig } from "../config/config.js";
 import type { Infrastructure } from "../infrastructure/createInfrastructure.js";
 import { createAuthFeature } from "./auth/auth.feature.js";
+import { createEmailsFeature } from "./emails/emails.feature.js";
 import { createOrdersFeature } from "./orders/orders.feature.js";
 import { createPaymentsFeature } from "./payments/payments.feature.js";
 import { createProductsFeature } from "./products/products.feature.js";
@@ -19,17 +20,27 @@ export const createFeatures = (
     database: infrastructure.database,
   });
 
+  const emails = createEmailsFeature({
+    database: infrastructure.database,
+    logger: infrastructure.logger,
+    storage: infrastructure.storage,
+    queueUrl: config.queue.url,
+    config: config.emails,
+  });
+
   const payments = createPaymentsFeature({
     database: infrastructure.database,
     logger: infrastructure.logger,
     queueUrl: config.queue.url,
     config: config.payments,
+    emailsProducer: emails.producer,
   });
 
   const orders = createOrdersFeature({
     database: infrastructure.database,
     logger: infrastructure.logger,
     paymentsProducer: payments.producer,
+    emailsProducer: emails.producer,
   });
 
   return {
@@ -37,5 +48,6 @@ export const createFeatures = (
     products,
     orders,
     payments,
+    emails,
   };
 };

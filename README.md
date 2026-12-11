@@ -17,7 +17,7 @@ cp .env.example .env   # then set JWT_SECRET to a random value
 npm run dev
 ```
 
-`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, loads the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept), and starts the API and a payments worker with reload (their logs are prefixed `[api]` and `[payments]`). The app listens on the `PORT` set in `.env`.
+`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, loads the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept), and starts the API, a payments worker and an emails worker with reload (their logs are prefixed `[api]`, `[payments]` and `[emails]`). The app listens on the `PORT` set in `.env`.
 
 Stopping them with Ctrl+C leaves the containers running, so the next start is quick. `npm run services:down` stops them; the database is kept.
 
@@ -131,7 +131,7 @@ Each reason an order can't be placed has its own error code:
 
 Placing an order takes the stock and uses up the coupon in one transaction, with the product and coupon rows locked, so two orders can't both take the last unit or the same coupon. Send an `Idempotency-Key` header (a UUID per attempt): repeating the request with the same key returns the first order (`200`, `Idempotent-Replayed: true`) instead of placing another.
 
-`GET /orders` lists orders newest first, without their items: each has its customer's email, how many units it holds, the coupon code, discount, total and its order and payment statuses. `?page` and `?pageSize` (up to 100) page it, with a total; `?customer` matches part of the email, in any case; `?status` and `?paymentStatus` keep one status each. `GET /orders/:id` has the items.
+`GET /orders` lists orders newest first, without their items: each has its customer's email, how many units it holds, the coupon code, discount, total and its order and payment statuses. `?page` and `?pageSize` (up to 100) page it, with a total; `?customer` matches part of the email, in any case; `?status` and `?paymentStatus` keep one status each. `GET /orders/:id` has the items, the payment attempts and the confirmation email's status (see [Emails](#emails)).
 
 ### Business assumptions
 
@@ -143,13 +143,16 @@ The requirements leave these open; each is a choice to confirm with the product 
 - **Coupons**: one per order, as the brief asks for "an eligible discount coupon". Allowing several would need rules the brief doesn't give: whether percentages add up or apply one after another, which coupons combine, and a cap on the total discount. A coupon belongs to one customer, and a code only another customer holds answers `COUPON_NOT_FOUND`, so codes can't be discovered. Codes match regardless of case. A category coupon discounts only that category and is refused when the order has none of it. A coupon can be used once.
 - **Stock is taken when the order is placed**, not when it is paid, so nobody can pay for an item that has run out. Products that may be sold out of stock go below 0.
 - **Limits**: at most 99 of one product and 100 different products per order. Each product appears once; the quantity says how many.
+- **Customer order counts**: a customer's `completedOrdersCount` goes up by one when an order of theirs is paid, in the same transaction. The counts came from the existing system, so they are kept as stored numbers rather than counted from the orders table.
+- **The confirmation email** goes to the customer's email as it is when the email is sent. It lists what the order's page shows: the items, the discount, VAT and the total paid. Times are in UTC, since the customer's time zone isn't known.
 - **Prices are copied into the order**, with names and the VAT rate, so it reads the same after the catalogue changes. The customer's email and the coupon's terms are not copied: they are read from the customer and the coupon, which orders can't change (coupons are never edited). The order's coupon must be one its customer holds.
 
 ### Known limitations
 
 - Placing an order doesn't need a login, so anyone can check whether an email belongs to a customer. Only the API-wide rate limit slows this down; a real deployment needs customer authentication or a verification email.
 - Anyone with an order's id can read it. The id is a random UUID.
-- Not built yet: expiring unpaid orders (giving back their stock and coupon), the outbox relay and the redrive job, and refunds. Until they are, a payment that couldn't be queued, or went to the dead-letter queue, stays `processing`.
+- Not built yet: expiring unpaid orders (giving back their stock and coupon), the outbox relay and the redrive jobs, and refunds. Until they are, a payment that couldn't be queued, or went to the dead-letter queue, stays `processing`, and an email in the same case stays `pending` or `dead`.
+- An email is sent at least once. If a worker stops after the email server took the email but before it is marked `sent`, the email is sent again. The simulated server keeps one copy per email id; a real one would need to drop repeats of the same `Message-ID`.
 
 ## Payments
 
@@ -159,7 +162,7 @@ Placing an order and paying for it are one click for the customer ("Place and Pa
 2. Once committed, the API adds the attempt to the `payments` queue, with the attempt's id as the job id. If the queue can't be reached, the order is still placed, and the outbox relay will queue the attempt from its row.
 3. A payments worker claims the attempt (`processing`) and asks the provider to charge, with the attempt's id as the **idempotency key**.
 4. The answer and the order's new status are saved in one transaction:
-   - charged: the attempt is `succeeded`; the order is `completed`, `paid`;
+   - charged: the attempt is `succeeded`; the order is `completed`, `paid`; its customer's completed orders count goes up, and its confirmation email is saved (see [Emails](#emails));
    - declined: the attempt is `failed`, with the reason; the order stays `pending`, its payment `failed`.
 
 `GET /orders/:id` lists the order's attempts under `payments`, with why a declined one failed, so the order's page can follow the payment by asking again every few seconds.
@@ -180,7 +183,23 @@ An order a coupon makes free (total 0) is paid as soon as it is placed, with not
 - A provider that gives no answer (down, timed out) is asked again with the same key, 5 tries over about 30 seconds. Then the attempt is marked `dead`, with the last error, and the job goes to the `payments-dead-letter` queue. The order's payment stays `processing`: the provider may have charged. The redrive job sends it again once the provider is back.
 - A charge that arrives after the order expired leaves the order `abandoned`; that charge is to be refunded.
 
-The provider is simulated ([src/features/payments/simulatedPaymentProvider.ts](src/features/payments/simulatedPaymentProvider.ts)), behind the `PaymentProvider` type a real one would implement. It answers after 0.5 to 2 seconds and declines 15% of charges (`PAYMENT_FAILURE_RATE`), with a reason such as "Insufficient funds". The answer is worked out from the idempotency key, so asking again with the same key gives the same answer from any worker.
+The provider is simulated ([src/features/payments/simulatedPaymentProvider.ts](src/features/payments/simulatedPaymentProvider.ts)), behind the `PaymentProvider` type a real one would implement. It answers after 3 to 5 seconds, slow enough for the order's page to show the payment under way, and declines 30% of charges (`PAYMENT_FAILURE_RATE`), with a reason such as "Insufficient funds". The answer is worked out from the idempotency key, so asking again with the same key gives the same answer from any worker.
+
+## Emails
+
+Once an order is paid, the customer gets a confirmation email with the order's details. Sending it never holds up the payment, and a failure to send never changes the payment or the order:
+
+1. The transaction that marks the order paid also saves its confirmation in `email_notifications`, `pending`. That row is the outbox for the emails queue, so a paid order always has its email asked for.
+2. Once committed, the payments worker (or the API, for an order a coupon makes free) adds the email to the `emails` queue, with the email's id as the job id. If the queue can't be reached, the payment stands, and the outbox relay will queue the email from its row.
+3. An emails worker, a separate process, claims the email (`sending`), reads the order and sends it. It is then `sent`, with `sent_at`.
+
+The email server failing is temporary, so the job tries again, 5 times over about a minute, keeping the last error on the row. Then the email is marked `dead` and its job goes to the `emails-dead-letter` queue, for the redrive job to send again once the server is back. Only the email's row changes: the order stays paid.
+
+`GET /orders/:id` has `confirmationEmail`: its `status` (`pending`, `sending`, `sent` or `dead`) and `sentAt`, or `null` before the order is paid, so the order's page can show when it has gone out.
+
+`GET /orders/:id/confirmation-email` answers with the email as the customer received it (`from`, `to`, `subject`, `sentAt` and its `text`), so the order's page can open it. It is read back from the simulated server's file, so it shows exactly what was sent; with a real email service, which keeps no copy for the app, this endpoint would go. It answers `404` `EMAIL_NOT_SENT` until the email is sent, and `ORDER_NOT_FOUND` for an unknown order.
+
+The email server is simulated ([src/features/emails/simulatedEmailSender.ts](src/features/emails/simulatedEmailSender.ts)), behind the `EmailSender` type a real one would implement. It takes 5 seconds a try, slow enough for the order's page to show the email on its way, and fails 30% of tries at random (`EMAIL_FAILURE_RATE`), so retries can be seen in the logs. Instead of delivering, it writes each email to `STORAGE_DIR` as `email-<id>.eml`, which any email client opens. The sender is `EMAIL_FROM` (default `orders@example.com`).
 
 ## Background jobs
 
@@ -205,9 +224,14 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `QUEUE_REDIS_URL`               | Yes      |                 | Redis for background jobs (a separate instance), ending in a database number |
 | `STORAGE_DIR`                   | No       | `storage/files` | Where files written by the app are stored; shared by every copy and worker   |
 | `PAYMENTS_WORKER_CONCURRENCY`   | No       | `10`            | Payments one payments worker process carries out at the same time            |
-| `PAYMENT_FAILURE_RATE`          | No       | `0.15`          | Share of charges the simulated provider declines, from 0 to 1                |
-| `PAYMENT_MIN_LATENCY_MS`        | No       | `500`           | Shortest time the simulated provider takes to answer                         |
-| `PAYMENT_MAX_LATENCY_MS`        | No       | `2000`          | Longest time the simulated provider takes to answer                          |
+| `PAYMENT_FAILURE_RATE`          | No       | `0.3`           | Share of charges the simulated provider declines, from 0 to 1                |
+| `PAYMENT_MIN_LATENCY_MS`        | No       | `3000`          | Shortest time the simulated provider takes to answer                         |
+| `PAYMENT_MAX_LATENCY_MS`        | No       | `5000`          | Longest time the simulated provider takes to answer                          |
+| `EMAILS_WORKER_CONCURRENCY`     | No       | `5`             | Emails one emails worker process sends at the same time                      |
+| `EMAIL_FAILURE_RATE`            | No       | `0.3`           | Share of tries the simulated email server fails, from 0 to 1                 |
+| `EMAIL_MIN_LATENCY_MS`          | No       | `5000`          | Shortest time a try of the simulated email server takes                      |
+| `EMAIL_MAX_LATENCY_MS`          | No       | `5000`          | Longest time a try of the simulated email server takes                       |
+| `EMAIL_FROM`                    | No       | see Emails      | Sender of the emails customers get                                           |
 | `CLIENT_ORIGIN`                 | Yes      |                 | Frontend origin, allowed by CORS and the auth routes                         |
 | `JWT_SECRET`                    | Yes      |                 | Access token signing key, at least 32 characters                             |
 | `ACCESS_TOKEN_TTL_SECONDS`      | No       | `900`           | Access token lifetime                                                        |
@@ -313,6 +337,7 @@ nginx sends each request to the copy with the fewest requests in progress and no
 | ----------------------------------------------- | ---------------------------------------------------- |
 | `npm run dev`                                   | Start the containers, migrate and start with reload  |
 | `npm run dev:api` / `npm run dev:payments`      | Start only the API or a payments worker, with reload |
+| `npm run dev:emails`                            | Start only an emails worker, with reload             |
 | `npm run dev:worker`                            | Start one worker for every queue, with reload        |
 | `npm run services:up` / `npm run services:down` | Start or stop the containers                         |
 | `npm run services:logs`                         | Follow the container logs                            |
@@ -335,6 +360,7 @@ src/
   features/products/  The catalogue
   features/orders/    Pricing, placing orders and asking for their payment
   features/payments/  Payment provider, payments queue, producer and consumer
+  features/emails/    Email sender, the confirmation, emails queue, producer and consumer
   infrastructure/     Logger, database, Redis, job queue, file storage and request context
   routes/             API router
   scripts/            Operator commands, such as changing a user's role

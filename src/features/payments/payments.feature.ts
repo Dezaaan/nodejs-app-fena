@@ -2,6 +2,7 @@ import type { AppConfig } from "../../config/config.js";
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { Database } from "../../infrastructure/database/database.types.js";
 import type { JobWorker } from "../../infrastructure/queue/jobQueue.js";
+import type { EmailsProducer } from "../emails/emails.producer.js";
 import { startPaymentsConsumer } from "./payments.consumer.js";
 import {
   createPaymentsProducer,
@@ -28,6 +29,8 @@ type Dependencies = {
   logger: Logger;
   queueUrl: string;
   config: AppConfig["payments"];
+  // Asks for the confirmation email of an order a payment paid.
+  emailsProducer: EmailsProducer;
 };
 
 export const createPaymentsFeature = ({
@@ -35,6 +38,7 @@ export const createPaymentsFeature = ({
   logger,
   queueUrl,
   config,
+  emailsProducer,
 }: Dependencies): PaymentsFeature => {
   const queue = createPaymentsQueue({ url: queueUrl, logger });
 
@@ -55,6 +59,7 @@ export const createPaymentsFeature = ({
           minLatencyMs: config.minLatencyMs,
           maxLatencyMs: config.maxLatencyMs,
         }),
+        emailsProducer,
         logger,
       }),
       deadLetterQueue,
