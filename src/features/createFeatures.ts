@@ -2,6 +2,7 @@ import type { AppConfig } from "../config/config.js";
 import type { Infrastructure } from "../infrastructure/createInfrastructure.js";
 import { createAuthFeature } from "./auth/auth.feature.js";
 import { createEmailsFeature } from "./emails/emails.feature.js";
+import { createMaintenanceFeature } from "./maintenance/maintenance.feature.js";
 import { createOrdersFeature } from "./orders/orders.feature.js";
 import { createPaymentsFeature } from "./payments/payments.feature.js";
 import { createProductsFeature } from "./products/products.feature.js";
@@ -44,11 +45,18 @@ export const createFeatures = (
     config: config.orders,
   });
 
+  const maintenance = createMaintenanceFeature({
+    logger: infrastructure.logger,
+    queueUrl: config.queue.url,
+    ordersService: orders.service,
+  });
+
   return {
     auth,
     products,
     orders,
     payments,
     emails,
+    maintenance,
   };
 };

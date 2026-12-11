@@ -29,7 +29,7 @@ Then open **http://localhost:5173**. Use `localhost`, not `127.0.0.1`: the login
 
 1. PostgreSQL, both Redis instances and Adminer in Docker, waiting until they accept connections.
 2. Any new migrations, then the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept).
-3. One API, one payments worker, one emails worker and the frontend's dev server, each reloading when its code changes. Their logs are prefixed `[api]`, `[payments]`, `[emails]` and `[web]`. The API listens on the `PORT` set in `.env` (3000), and the frontend on 5173, forwarding `/api` to the API.
+3. One API, one payments worker, one emails worker, one maintenance worker and the frontend's dev server, each reloading when its code changes. Their logs are prefixed `[api]`, `[payments]`, `[emails]`, `[maintenance]` and `[web]`. The API listens on the `PORT` set in `.env` (3000), and the frontend on 5173, forwarding `/api` to the API.
 
 `npm run dev:backend` does the same without the frontend, for working on the API alone. To run the shop as in production, with several copies of the API and the workers, see [Production-like environment](#production-like-environment).
 
@@ -385,6 +385,7 @@ nginx sends each request to the copy with the fewest requests in progress and no
 | `npm run dev:backend`                           | The same without the frontend                                                                                      |
 | `npm run dev:api` / `npm run dev:payments`      | Start only the API or a payments worker, with reload                                                               |
 | `npm run dev:emails`                            | Start only an emails worker, with reload                                                                           |
+| `npm run dev:maintenance`                       | Start only a maintenance worker, with reload                                                                       |
 | `npm run dev:worker`                            | Start one worker for every queue, with reload                                                                      |
 | `npm run services:up` / `npm run services:down` | Start or stop the containers                                                                                       |
 | `npm run services:logs`                         | Follow the container logs                                                                                          |
