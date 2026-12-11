@@ -1044,4 +1044,86 @@ describe("Orders API", () => {
       expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
     });
   });
+
+  describe("GET /orders/:orderId/refund-email", () => {
+    const refundEmailOf = (orderId: string) =>
+      request(app).get(`/api/v1/orders/${orderId}/refund-email`);
+
+    // A refunded order with its refund email sent, as the workers leave it.
+    const refundedOrder = async (sentAt: Date | null) => {
+      const placed = await place(body());
+      const orderId = placed.body.id as string;
+      const emailId = randomUUID();
+      await database.query(
+        `UPDATE orders SET status = 'completed', payment_status = 'refunded'
+         WHERE id = $1`,
+        [orderId],
+      );
+      await database.query(
+        `INSERT INTO email_notifications (id, order_id, type, status, sent_at)
+         VALUES ($1, $2, 'refund_confirmation', $3, $4)`,
+        [emailId, orderId, sentAt ? "sent" : "pending", sentAt],
+      );
+      if (sentAt) {
+        await createSimulatedEmailSender({
+          storage: container.infrastructure.storage,
+          from: "orders@example.com",
+          failureRate: 0,
+          sleep: async () => {},
+        }).send({
+          id: emailId,
+          to: OLIVER,
+          subject: "Order refunded",
+          text: "We have refunded £35.99.",
+        });
+      }
+      return { orderId, emailId };
+    };
+
+    it("shows the refund email on the order", async () => {
+      const { orderId } = await refundedOrder(null);
+
+      const response = await request(app).get(`/api/v1/orders/${orderId}`);
+
+      expect(response.body.refundEmail).toEqual({
+        status: "pending",
+        sentAt: null,
+      });
+    });
+
+    it("has no refund email for an order not refunded", async () => {
+      const placed = await place(body());
+
+      expect(placed.body.refundEmail).toBeNull();
+      expect((await refundEmailOf(placed.body.id)).body.error.code).toBe(
+        "EMAIL_NOT_SENT",
+      );
+    });
+
+    it("shows the email as the customer received it", async () => {
+      const sentAt = new Date("2026-12-11T09:00:00Z");
+      const { orderId, emailId } = await refundedOrder(sentAt);
+
+      const response = await refundEmailOf(orderId);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        id: emailId,
+        from: "orders@example.com",
+        to: OLIVER,
+        subject: "Order refunded",
+        sentAt: sentAt.toISOString(),
+        text: "We have refunded £35.99.",
+      });
+    });
+
+    it("answers 404 until it is sent", async () => {
+      const { orderId } = await refundedOrder(null);
+
+      const response = await refundEmailOf(orderId);
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("EMAIL_NOT_SENT");
+    });
+  });
 });

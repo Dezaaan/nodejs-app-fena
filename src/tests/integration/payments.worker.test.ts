@@ -481,6 +481,18 @@ describe("refunds", () => {
     expect(provider.charge).not.toHaveBeenCalled();
   });
 
+  it("asks for the refund confirmation email, and queues it", async () => {
+    const { orderId, refundId } = await paidOrderWithRefund();
+
+    await serviceWith(refunding()).process(refundId);
+
+    const emails = await emailsOf(orderId);
+    expect(emails).toMatchObject([
+      { type: "refund_confirmation", status: "pending" },
+    ]);
+    expect(emailsProducer.send).toHaveBeenCalledWith(emails[0]!.id);
+  });
+
   it("asks again with the same key when the provider gives no answer", async () => {
     const provider = refunding(new Error("Provider timed out"));
     const queue = startWorker(provider);
