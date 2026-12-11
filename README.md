@@ -2,6 +2,8 @@
 
 A REST API built with Node.js, TypeScript, Express 5 and PostgreSQL.
 
+**Reviewing the Fena assessment?** Start with [README_INSTRUCTIONS.md](README_INSTRUCTIONS.md): how to run it, the decisions, the known limitations and how AI was used.
+
 The API is served under `/api/v1`. It comes with accounts, sessions and roles, Redis-backed rate limits, a background job worker, file storage, load testing and a scaled Docker setup. Features are added under `src/features/`.
 
 ## Requirements
