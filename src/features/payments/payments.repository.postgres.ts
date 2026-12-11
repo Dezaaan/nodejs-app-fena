@@ -318,4 +318,64 @@ export const createPostgresPaymentsRepository = ({
       [attemptId, error],
     );
   },
+
+  takeStale: async (olderThanMs, limit) => {
+    const result = await database.query<{ id: string }>(
+      `
+        UPDATE payment_attempts
+        SET updated_at = current_timestamp
+        WHERE id IN (
+          SELECT id
+          FROM payment_attempts
+          WHERE status IN ('requested', 'processing')
+            AND updated_at <= current_timestamp - $1 * interval '1 millisecond'
+          ORDER BY updated_at
+          LIMIT $2
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id
+      `,
+      [olderThanMs, limit],
+    );
+
+    return result.rows.map((row) => row.id);
+  },
+
+  requeueDead: async (maxRedrives, limit) => {
+    const result = await database.query<{ id: string }>(
+      `
+        UPDATE payment_attempts
+        SET status = 'requested', redrive_count = redrive_count + 1,
+          attempts = 0, updated_at = current_timestamp
+        WHERE id IN (
+          SELECT id
+          FROM payment_attempts
+          WHERE status = 'dead' AND redrive_count < $1
+          ORDER BY updated_at
+          LIMIT $2
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id
+      `,
+      [maxRedrives, limit],
+    );
+
+    return result.rows.map((row) => row.id);
+  },
+
+  countDead: async (maxRedrives) => {
+    const result = await database.query<{ waiting: number; given_up: number }>(
+      `
+        SELECT
+          count(*) FILTER (WHERE redrive_count < $1)::integer AS waiting,
+          count(*) FILTER (WHERE redrive_count >= $1)::integer AS given_up
+        FROM payment_attempts
+        WHERE status = 'dead'
+      `,
+      [maxRedrives],
+    );
+    const row = result.rows[0]!;
+
+    return { waiting: row.waiting, givenUp: row.given_up };
+  },
 });

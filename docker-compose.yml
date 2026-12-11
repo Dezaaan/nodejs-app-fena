@@ -169,6 +169,27 @@ services:
       - postgres
       - redis-queue
 
+  # Runs the scheduled maintenance jobs: expiring unpaid orders, the outbox
+  # relay and sending dead jobs again. One is enough; a second takes over a
+  # run when the first is busy or down.
+  maintenance-worker:
+    build: .
+    profiles: ["scaling"]
+    command: ["node", "dist/worker.js", "maintenance"]
+    env_file:
+      - path: .env.load
+        required: false
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/nodejs_app_fena_load
+      REDIS_URL: redis://redis:6379/2
+      QUEUE_REDIS_URL: redis://redis-queue:6379/2
+    # The image's check calls the API's /health; the worker serves no HTTP.
+    healthcheck:
+      disable: true
+    depends_on:
+      - postgres
+      - redis-queue
+
   # Spreads requests across the API copies: http://localhost:3200
   nginx:
     image: nginx:1.29

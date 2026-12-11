@@ -156,7 +156,7 @@ const serverAnswering = (...answers: (Error | undefined)[]) => {
     const answer = answers.length > 1 ? answers.shift() : answers[0];
     if (answer) throw answer;
   });
-  return { send };
+  return { send, isAvailable: async () => true };
 };
 
 const serviceWith = (

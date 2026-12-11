@@ -17,4 +17,8 @@ export type EmailSender = {
   // Throws when the email wasn't accepted (the server is down, timed out or
   // refused for now): the job tries again later with the same message.
   send(message: EmailMessage): Promise<void>;
+
+  // Whether the server takes email now (its health check), so dead emails
+  // are sent again only once it is back.
+  isAvailable(): Promise<boolean>;
 };

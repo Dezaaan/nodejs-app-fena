@@ -181,7 +181,7 @@ const providerAnswering = (...answers: (ChargeResult | Error)[]) => {
     if (answer instanceof Error) throw answer;
     return answer;
   });
-  return { charge, refund: vi.fn() };
+  return { charge, refund: vi.fn(), isAvailable: async () => true };
 };
 
 const SUCCEEDED: ChargeResult = { outcome: "succeeded", reference: "ch_123" };

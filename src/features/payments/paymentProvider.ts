@@ -41,4 +41,8 @@ export type PaymentProvider = {
   // Gives back the whole of a charge. Throws when there is no answer, like
   // charge: the job asks again with the same key.
   refund(request: RefundRequest): Promise<RefundResult>;
+
+  // Whether the provider answers now (its health check), so dead payments
+  // are sent again only once it is back.
+  isAvailable(): Promise<boolean>;
 };

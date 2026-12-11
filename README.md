@@ -29,7 +29,7 @@ Then open **http://localhost:5173**. Use `localhost`, not `127.0.0.1`: the login
 
 1. PostgreSQL, both Redis instances and Adminer in Docker, waiting until they accept connections.
 2. Any new migrations, then the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept).
-3. One API, one payments worker, one emails worker and the frontend's dev server, each reloading when its code changes. Their logs are prefixed `[api]`, `[payments]`, `[emails]` and `[web]`. The API listens on the `PORT` set in `.env` (3000), and the frontend on 5173, forwarding `/api` to the API.
+3. One API, one payments worker, one emails worker, one maintenance worker and the frontend's dev server, each reloading when its code changes. Their logs are prefixed `[api]`, `[payments]`, `[emails]`, `[maintenance]` and `[web]`. The API listens on the `PORT` set in `.env` (3000), and the frontend on 5173, forwarding `/api` to the API.
 
 `npm run dev:backend` does the same without the frontend, for working on the API alone. To run the shop as in production, with several copies of the API and the workers, see [Production-like environment](#production-like-environment).
 
@@ -131,7 +131,7 @@ Customers order without logging in (customer authentication is outside this proj
 }
 ```
 
-`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. Placing it also asks for its payment, which is taken in the background (see [Payments](#payments)): the order comes back at once with `status: "pending"` and `paymentStatus: "processing"`, and waits 10 minutes (`expiresAt`) to be paid.
+`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. Placing it also asks for its payment, which is taken in the background (see [Payments](#payments)): the order comes back at once with `status: "pending"` and `paymentStatus: "processing"`, and waits 10 minutes (`expiresAt`; `ORDER_EXPIRY_MINUTES`) to be paid.
 
 Each reason an order can't be placed has its own error code:
 
@@ -169,8 +169,6 @@ The requirements leave these open; each is a choice to confirm with the product 
 
 - Placing an order doesn't need a login, so anyone can check whether an email belongs to a customer. Only the API-wide rate limit slows this down; a real deployment needs customer authentication or a verification email.
 - Anyone with an order's id can read it. The id is a random UUID.
-- Not built yet: expiring unpaid orders (giving back their stock and coupon), the outbox relay and the redrive jobs. Until they are, a payment or refund that couldn't be queued, or went to the dead-letter queue, stays `processing` or `refund_pending`, and an email in the same case stays `pending` or `dead`.
-- Without the expiry and redrive jobs, an order is never marked `abandoned` and a dead payment is never sent again, so the automatic refund of a charge that arrives after its order expired (see [Refunds](#refunds)) never happens outside the tests.
 - An email is sent at least once. If a worker stops after the email server took the email but before it is marked `sent`, the email is sent again. The simulated server keeps one copy per email id; a real one would need to drop repeats of the same `Message-ID`.
 
 ## Payments
@@ -245,6 +243,36 @@ The email server failing is temporary, so the job tries again, 5 times over abou
 
 The email server is simulated ([src/features/emails/simulatedEmailSender.ts](src/features/emails/simulatedEmailSender.ts)), behind the `EmailSender` type a real one would implement. It takes 5 seconds a try, slow enough for the order's page to show the email on its way, and fails 30% of tries at random (`EMAIL_FAILURE_RATE`), so retries can be seen in the logs. Instead of delivering, it writes each email to `STORAGE_DIR` as `email-<id>.eml`, which any email client opens. The sender is `EMAIL_FROM` (default `orders@example.com`).
 
+## Maintenance jobs
+
+Some work has to happen whether or not anyone is using the shop. A maintenance worker ([src/features/maintenance/](src/features/maintenance/), `node dist/worker.js maintenance`) runs it on a timer. Each task has a schedule that BullMQ keeps in Redis. It adds one job per tick to the `maintenance` queue, and one worker runs it, however many copies run. A run that fails isn't retried, as the next one does the same work. Every task is safe to run twice at once: rows are taken with `FOR UPDATE SKIP LOCKED`, so two runs never handle the same row.
+
+| Task               | Every | What it does                                                                   |
+| ------------------ | ----- | ------------------------------------------------------------------------------ |
+| `expire-orders`    | 30 s  | Abandons orders not paid in time, giving back their stock and coupon           |
+| `outbox-relay`     | 30 s  | Queues again the payments and emails whose job was never added, or was lost    |
+| `redrive-payments` | 1 min | Once the payment provider's health check passes, sends the dead payments again |
+| `redrive-emails`   | 1 min | Once the email server's health check passes, sends the dead emails again       |
+
+**Expiring orders.** An order still `pending` after its `expiresAt` (`ORDER_EXPIRY_MINUTES`, default 10) becomes `abandoned`, its payment `expired`. The same transaction puts its units back in stock, frees its coupon for another order and adds one to its customer's abandoned orders, so an order expires within 30 seconds of its time. An order whose payment is `processing` gets 2 more minutes, as the provider's answer may be on its way. After that it expires anyway, and a charge that still goes through finds the order no longer waiting for it (to be refunded). A payment answered at the same moment as the expiry waits for the order's lock, so the order ends up either paid or abandoned, never both.
+
+**Outbox relay.** A payment attempt still `requested` or `processing`, or an email still `pending` or `sending`, that hasn't changed for 2 minutes has lost its job: the queue was down when the API or the payments worker tried to add it, or the queue Redis lost its data. A live job marks its row on every try, and the longest wait between tries is 40 seconds, so a row with a job still running is never that old. The relay adds the job again, with the row's id as the job id, so it does nothing if the job is there after all.
+
+**Redrive.** A job that failed every try is marked `dead` on its row and goes to its dead-letter queue (see [Payments](#payments) and [Emails](#emails)). While the service's health check fails, dead rows wait, and a warning says how many. Once it passes, each row goes back to `requested` or `pending`, counting the redrive, its job is added again and its dead letter removed. It keeps its id: the provider's idempotency key, or the email's `Message-ID`, so a charge or an email that did go through isn't repeated. After 5 redrives a row stays dead, and each run logs an error until a person looks at it.
+
+### Trying an outage
+
+The simulated provider and email server can be taken down while everything runs. The switch is kept in Redis, so there's nothing to restart:
+
+```bash
+npm run outage -- payments on    # the provider stops answering
+npm run outage -- payments off   # it is back
+npm run outage -- emails on      # the email server takes no email
+npm run outage                   # which are down
+```
+
+With payments down, an order's payment is tried 5 times over about 30 seconds, then dies, and the order's page says it is taking longer than usual. Within a minute of `payments off`, the redrive sends it again and the order is paid. To watch expiry without waiting 10 minutes, set `ORDER_EXPIRY_MINUTES=1` and restart.
+
 ## Background jobs
 
 Work that can wait, such as taking a payment, runs in workers ([src/worker.ts](src/worker.ts)), separate processes, so it never slows down requests. Each queue has its own consumer, and a worker process runs the queues named when it starts (`node dist/worker.js payments`; with none, every queue), so each queue's workers scale on their own. Jobs are kept in BullMQ on their own Redis:
@@ -253,7 +281,7 @@ Work that can wait, such as taking a payment, runs in workers ([src/worker.ts](s
 2. `src/worker.ts` starts a worker for the queue with `startJobWorker()`, which runs the feature's processing function.
 3. A failed job is retried as its job options say. If a worker dies mid-job, another worker picks the job up within about a minute and runs it again from the start.
 4. A job that fails its last retry goes to the dead-letter queue passed as `deadLetter`, if any: a queue nobody consumes, where failed jobs wait to be looked at or sent again. Its `onDead` first records the failure where it can't be lost (the job's database row). A job that retrying can't help throws `PermanentJobError` and goes there at once.
-5. A job that must run on a timer is set up with `schedule(id, everyMs, data)`. The schedule lives in Redis, and each run goes to one worker, however many there are.
+5. A job that must run on a timer is set up with `schedule(id, everyMs, data)`. The schedule lives in Redis, and each run goes to one worker, however many there are. The maintenance worker runs its tasks this way (see [Maintenance jobs](#maintenance-jobs)).
 
 A job id is added once while that job exists. Queues whose jobs may be added again (sent again from a dead-letter queue, or queued again from an outbox) remove jobs when they finish (`removeOnComplete`, `removeOnFail`), and the database row keeps the record.
 
@@ -267,6 +295,7 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `REDIS_URL`                     | Yes      |                 | Redis connection string, ending in a database number such as `/0`            |
 | `QUEUE_REDIS_URL`               | Yes      |                 | Redis for background jobs (a separate instance), ending in a database number |
 | `STORAGE_DIR`                   | No       | `storage/files` | Where files written by the app are stored; shared by every copy and worker   |
+| `ORDER_EXPIRY_MINUTES`          | No       | `10`            | How long a placed order waits for payment before it expires                  |
 | `PAYMENTS_WORKER_CONCURRENCY`   | No       | `10`            | Payments one payments worker process carries out at the same time            |
 | `PAYMENT_FAILURE_RATE`          | No       | `0.3`           | Share of charges the simulated provider declines, from 0 to 1                |
 | `PAYMENT_MIN_LATENCY_MS`        | No       | `3000`          | Shortest time the simulated provider takes to answer                         |
@@ -378,26 +407,28 @@ nginx sends each request to the copy with the fewest requests in progress and no
 
 ## Scripts
 
-| Script                                          | Description                                                                                                        |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `npm run dev`                                   | Start the whole shop: containers, migrations, seed, the API, one worker of each kind and the frontend, with reload |
-| `npm run dev:backend`                           | The same without the frontend                                                                                      |
-| `npm run dev:api` / `npm run dev:payments`      | Start only the API or a payments worker, with reload                                                               |
-| `npm run dev:emails`                            | Start only an emails worker, with reload                                                                           |
-| `npm run dev:worker`                            | Start one worker for every queue, with reload                                                                      |
-| `npm run services:up` / `npm run services:down` | Start or stop the containers                                                                                       |
-| `npm run services:logs`                         | Follow the container logs                                                                                          |
-| `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx                                                                            |
-| `npm run production:up` / `production:down`     | Start or remove the production-like shop                                                                           |
-| `npm run production:logs`                       | Follow the production-like shop's logs                                                                             |
-| `npm run db:seed:shop`                          | Add the generated shop to the database                                                                             |
-| `npm run build` / `npm start`                   | Compile and run the build                                                                                          |
-| `npm run start:worker`                          | Run the built worker, for every queue                                                                              |
-| `npm run lint` / `npm run format:check`         | Check code quality                                                                                                 |
-| `npm run typecheck`                             | Check types                                                                                                        |
-| `npm run db:create-migration <name>`            | Create a migration                                                                                                 |
-| `npm run db:migrate` / `npm run db:rollback`    | Apply or undo a migration                                                                                          |
-| `npm run user:set-role -- <email> <role>`       | Change a user's role                                                                                               |
+| Script                                           | Description                                                                                                        |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `npm run dev`                                    | Start the whole shop: containers, migrations, seed, the API, one worker of each kind and the frontend, with reload |
+| `npm run dev:backend`                            | The same without the frontend                                                                                      |
+| `npm run dev:api` / `npm run dev:payments`       | Start only the API or a payments worker, with reload                                                               |
+| `npm run dev:emails`                             | Start only an emails worker, with reload                                                                           |
+| `npm run dev:maintenance`                        | Start only a maintenance worker, with reload                                                                       |
+| `npm run dev:worker`                             | Start one worker for every queue, with reload                                                                      |
+| `npm run outage -- <payments\|emails> <on\|off>` | Take a simulated service down, or bring it back                                                                    |
+| `npm run services:up` / `npm run services:down`  | Start or stop the containers                                                                                       |
+| `npm run services:logs`                          | Follow the container logs                                                                                          |
+| `npm run scaling:up` / `npm run scaling:down`    | Start or stop 4 API copies behind nginx                                                                            |
+| `npm run production:up` / `production:down`      | Start or remove the production-like shop                                                                           |
+| `npm run production:logs`                        | Follow the production-like shop's logs                                                                             |
+| `npm run db:seed:shop`                           | Add the generated shop to the database                                                                             |
+| `npm run build` / `npm start`                    | Compile and run the build                                                                                          |
+| `npm run start:worker`                           | Run the built worker, for every queue                                                                              |
+| `npm run lint` / `npm run format:check`          | Check code quality                                                                                                 |
+| `npm run typecheck`                              | Check types                                                                                                        |
+| `npm run db:create-migration <name>`             | Create a migration                                                                                                 |
+| `npm run db:migrate` / `npm run db:rollback`     | Apply or undo a migration                                                                                          |
+| `npm run user:set-role -- <email> <role>`        | Change a user's role                                                                                               |
 
 ## Project structure
 
@@ -410,11 +441,12 @@ src/
   features/orders/    Pricing, placing orders and asking for their payment
   features/payments/  Payment provider, payments queue, producer and consumer
   features/emails/    Email sender, the confirmation, emails queue, producer and consumer
+  features/maintenance/  Scheduled jobs: expiry, outbox relay and redrive
   infrastructure/     Logger, database, Redis, job queue, file storage and request context
   routes/             API router
-  scripts/            Operator commands, such as changing a user's role
+  scripts/            Operator commands, such as changing a user's role or an outage
   server/             HTTP server start and graceful shutdown
-  shared/             Errors, HTTP helpers, permissions and pagination types
+  shared/             Errors, HTTP helpers, permissions, pagination types and outage switches
   tests/              Unit, integration and API tests
   worker.ts           Background job worker (a separate process)
 database/migrations/

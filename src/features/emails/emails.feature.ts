@@ -3,6 +3,7 @@ import type { Logger } from "../../infrastructure/createLogger.js";
 import type { Database } from "../../infrastructure/database/database.types.js";
 import type { JobWorker } from "../../infrastructure/queue/jobQueue.js";
 import type { FileStorage } from "../../infrastructure/storage/fileStorage.js";
+import type { SimulatedOutages } from "../../shared/simulation/simulatedOutages.js";
 import { createPostgresOrdersRepository } from "../orders/orders.repository.postgres.js";
 import { startEmailsConsumer } from "./emails.consumer.js";
 import {
@@ -17,6 +18,8 @@ import {
   createEmailsDeadLetterQueue,
   createEmailsQueue,
 } from "./emails.queue.js";
+import { createEmailsRedrive, type EmailsRedrive } from "./emails.redrive.js";
+import { createEmailsRelay, type EmailsRelay } from "./emails.relay.js";
 import { createPostgresEmailsRepository } from "./emails.repository.postgres.js";
 import { createEmailsService } from "./emails.service.js";
 import { createSimulatedEmailSender } from "./simulatedEmailSender.js";
@@ -25,11 +28,17 @@ import { createSentEmailsService } from "./sentEmails.service.js";
 
 export type EmailsFeature = {
   producer: EmailsProducer;
+  // Queues again the emails whose job was lost; the maintenance worker
+  // runs it.
+  relay: EmailsRelay;
+  // Sends dead emails again once the email server is back; the
+  // maintenance worker runs it.
+  redrive: EmailsRedrive;
   // Shows the emails customers were sent, from the simulated server.
   controller: EmailsController;
   // Started by the emails worker process only (worker.ts emails).
   startConsumer(): JobWorker;
-  // Closes the producer's queue connection, if one was opened.
+  // Closes the producer's and the redrive's queue connections, if opened.
   close(): Promise<void>;
 };
 
@@ -39,6 +48,8 @@ type Dependencies = {
   storage: FileStorage;
   queueUrl: string;
   config: AppConfig["emails"];
+  // The simulated email server's outage switch.
+  outages: SimulatedOutages;
 };
 
 export const createEmailsFeature = ({
@@ -47,8 +58,21 @@ export const createEmailsFeature = ({
   storage,
   queueUrl,
   config,
+  outages,
 }: Dependencies): EmailsFeature => {
   const queue = createEmailsQueue({ url: queueUrl, logger });
+  const producer = createEmailsProducer({ queue, logger });
+  const emailsRepository = createPostgresEmailsRepository({ database });
+  const emailSender = createSimulatedEmailSender({
+    storage,
+    from: config.from,
+    failureRate: config.failureRate,
+    minLatencyMs: config.minLatencyMs,
+    maxLatencyMs: config.maxLatencyMs,
+    isDown: () => outages.isDown("emails"),
+  });
+  // The redrive's own, to remove the dead letters it sends again.
+  const deadLetters = createEmailsDeadLetterQueue({ url: queueUrl, logger });
 
   const startConsumer = (): JobWorker => {
     const deadLetterQueue = createEmailsDeadLetterQueue({
@@ -62,14 +86,8 @@ export const createEmailsFeature = ({
       concurrency: config.workerConcurrency,
       logger,
       emailsService: createEmailsService({
-        emailsRepository: createPostgresEmailsRepository({ database }),
-        emailSender: createSimulatedEmailSender({
-          storage,
-          from: config.from,
-          failureRate: config.failureRate,
-          minLatencyMs: config.minLatencyMs,
-          maxLatencyMs: config.maxLatencyMs,
-        }),
+        emailsRepository,
+        emailSender,
         findOrder: (orderId) => ordersRepository.findOrderById(orderId),
         logger,
       }),
@@ -86,14 +104,24 @@ export const createEmailsFeature = ({
   };
 
   return {
-    producer: createEmailsProducer({ queue, logger }),
+    producer,
+    relay: createEmailsRelay({ emailsRepository, producer, logger }),
+    redrive: createEmailsRedrive({
+      emailsRepository,
+      emailSender,
+      producer,
+      deadLetterQueue: deadLetters,
+      logger,
+    }),
     controller: createEmailsController({
       sentEmailsService: createSentEmailsService({
-        emailsRepository: createPostgresEmailsRepository({ database }),
+        emailsRepository,
         mailbox: createSimulatedMailbox({ storage }),
       }),
     }),
     startConsumer,
-    close: () => queue.close(),
+    close: async () => {
+      await Promise.all([queue.close(), deadLetters.close()]);
+    },
   };
 };

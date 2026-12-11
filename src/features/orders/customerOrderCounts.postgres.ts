@@ -44,3 +44,38 @@ export const uncountRefundedOrder = async (
     [orderId],
   );
 };
+
+// The orders expired unpaid: each one's customer has one more abandoned
+// order. Customers are locked in id order, so two runs at once wait for
+// each other instead of deadlocking.
+export const countAbandonedOrders = async (
+  db: Queryable,
+  orderIds: string[],
+): Promise<void> => {
+  await db.query(
+    `
+      SELECT id
+      FROM customers
+      WHERE id IN (SELECT customer_id FROM orders WHERE id = ANY($1::uuid[]))
+      ORDER BY id
+      FOR UPDATE
+    `,
+    [orderIds],
+  );
+  await db.query(
+    `
+      UPDATE customers
+      SET abandoned_orders_count = customers.abandoned_orders_count
+          + abandoned.count,
+        updated_at = current_timestamp
+      FROM (
+        SELECT customer_id, count(*)::integer AS count
+        FROM orders
+        WHERE id = ANY($1::uuid[])
+        GROUP BY customer_id
+      ) AS abandoned
+      WHERE customers.id = abandoned.customer_id
+    `,
+    [orderIds],
+  );
+};

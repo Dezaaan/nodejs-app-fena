@@ -114,4 +114,25 @@ describe("simulated payment provider", () => {
       expect(other).not.toEqual(first);
     });
   });
+
+  it("gives no answer while its outage switch is on", async () => {
+    let down = true;
+    const provider = createSimulatedPaymentProvider({
+      failureRate: 0,
+      minLatencyMs: 0,
+      maxLatencyMs: 0,
+      isDown: async () => down,
+      sleep: async () => {},
+    });
+    const key = randomUUID();
+
+    await expect(provider.charge(request(key))).rejects.toThrow(
+      "Payment provider unavailable",
+    );
+
+    down = false;
+    await expect(provider.charge(request(key))).resolves.toMatchObject({
+      outcome: "succeeded",
+    });
+  });
 });

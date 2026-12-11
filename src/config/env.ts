@@ -41,6 +41,8 @@ const envSchema = z.object({
 
   // How long after paying a customer may ask for a refund.
   REFUND_WINDOW_DAYS: z.coerce.number().positive().default(14),
+  // How long a placed order waits for payment before it expires.
+  ORDER_EXPIRY_MINUTES: z.coerce.number().positive().default(10),
 
   // Payments one payments worker process carries out at the same time. A
   // payment mostly waits for the provider, so a process can run many.

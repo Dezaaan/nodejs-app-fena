@@ -36,6 +36,7 @@ export const createOrdersFeature = ({
     emailsProducer,
     logger,
     refundWindowMs: config.refundWindowMs,
+    paymentWindowMs: config.paymentWindowMs,
   });
 
   return {

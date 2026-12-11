@@ -5,6 +5,7 @@
 // it starts, so each queue's workers scale on their own:
 //   node dist/worker.js payments   only payments
 //   node dist/worker.js emails     only emails
+//   node dist/worker.js maintenance  only the scheduled maintenance jobs
 //   node dist/worker.js            every queue (handy on one machine)
 import type { AppContainer } from "./app/container.types.js";
 import { createContainer } from "./app/container.js";
@@ -18,9 +19,13 @@ import type { JobWorker } from "./infrastructure/queue/jobQueue.js";
 // the stopped job) and restarts from the beginning.
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 
-const CONSUMERS: Record<string, (container: AppContainer) => JobWorker> = {
+const CONSUMERS: Record<
+  string,
+  (container: AppContainer) => JobWorker | Promise<JobWorker>
+> = {
   payments: (container) => container.features.payments.startConsumer(),
   emails: (container) => container.features.emails.startConsumer(),
+  maintenance: (container) => container.features.maintenance.startConsumer(),
 };
 
 // The queues named on the command line, or all of them.
@@ -44,8 +49,13 @@ const start = async (): Promise<void> => {
   const { features } = container;
 
   await database.healthCheck();
+  // The simulated payment provider and email server read their outage
+  // switches from it.
+  await redis.connect();
 
-  const workers = queues.map((queue) => CONSUMERS[queue]!(container));
+  const workers = await Promise.all(
+    queues.map(async (queue) => CONSUMERS[queue]!(container)),
+  );
 
   logger.info("Worker started", {
     queues,
@@ -78,6 +88,7 @@ const start = async (): Promise<void> => {
         redis.close(),
         features.payments.close(),
         features.emails.close(),
+        features.maintenance.close(),
       ]);
 
       logger.info("Worker stopped successfully");

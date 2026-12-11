@@ -113,4 +113,25 @@ describe("simulated email sender", () => {
     expect(email).toContain("Subject: Your order Bcc: someone@example.com\r\n");
     expect(email).not.toMatch(/^Bcc:/m);
   });
+
+  it("takes no email while its outage switch is on", async () => {
+    let down = true;
+    const sender = createSimulatedEmailSender({
+      storage,
+      from: "orders@example.com",
+      failureRate: 0,
+      isDown: async () => down,
+      sleep: async () => {},
+      now: () => SENT_AT,
+    });
+
+    await expect(sender.send(MESSAGE)).rejects.toThrow(
+      "Email server unavailable",
+    );
+    expect(await readdir(directory)).toEqual([]);
+
+    down = false;
+    await sender.send(MESSAGE);
+    expect(await readEmail(MESSAGE.id)).toContain("Total: £35.99");
+  });
 });

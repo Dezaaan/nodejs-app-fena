@@ -64,4 +64,20 @@ export type PaymentsRepository = {
 
   // No try got an answer: the attempt waits for the redrive job.
   markDead(attemptId: string, error: string): Promise<void>;
+
+  // Up to `limit` attempts still waiting for a worker (requested) or
+  // being carried out (processing) that haven't changed for `olderThanMs`:
+  // their job may have been lost, or never added. Each is marked as
+  // changed now, so the next call doesn't take it again straight away, and
+  // two calls at once never take the same one.
+  takeStale(olderThanMs: number, limit: number): Promise<string[]>;
+
+  // Puts up to `limit` dead attempts sent again fewer than `maxRedrives`
+  // times back to requested, oldest first, counting the redrive. Two calls
+  // at once never take the same one.
+  requeueDead(maxRedrives: number, limit: number): Promise<string[]>;
+
+  // Dead attempts that may still be sent again (`waiting`), and those that
+  // were sent again `maxRedrives` times and wait for a person (`givenUp`).
+  countDead(maxRedrives: number): Promise<{ waiting: number; givenUp: number }>;
 };
