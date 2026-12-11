@@ -10,6 +10,7 @@
     "db:migrate:test": "node --env-file=.env.test ./node_modules/node-pg-migrate/bin/node-pg-migrate up -m database/migrations",
     "db:rollback": "node-pg-migrate --envPath=.env down -m database/migrations",
     "db:seed": "tsx src/scripts/seed.ts",
+    "db:seed:shop": "tsx src/scripts/seedShop.ts",
     "dev": "npm run services:up && npm run db:migrate && npm run db:seed && concurrently --names api,payments,emails --prefix-colors cyan,magenta,yellow \"npm:dev:api\" \"npm:dev:payments\" \"npm:dev:emails\"",
     "dev:api": "tsx watch src/index.ts",
     "dev:worker": "tsx watch src/worker.ts",
