@@ -49,6 +49,8 @@ export const createFeatures = (
     logger: infrastructure.logger,
     queueUrl: config.queue.url,
     ordersService: orders.service,
+    paymentsRelay: payments.relay,
+    emailsRelay: emails.relay,
   });
 
   return {

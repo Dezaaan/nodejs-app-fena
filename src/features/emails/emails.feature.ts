@@ -17,6 +17,7 @@ import {
   createEmailsDeadLetterQueue,
   createEmailsQueue,
 } from "./emails.queue.js";
+import { createEmailsRelay, type EmailsRelay } from "./emails.relay.js";
 import { createPostgresEmailsRepository } from "./emails.repository.postgres.js";
 import { createEmailsService } from "./emails.service.js";
 import { createSimulatedEmailSender } from "./simulatedEmailSender.js";
@@ -25,6 +26,9 @@ import { createSentEmailsService } from "./sentEmails.service.js";
 
 export type EmailsFeature = {
   producer: EmailsProducer;
+  // Queues again the emails whose job was lost; the maintenance worker
+  // runs it.
+  relay: EmailsRelay;
   // Shows the emails customers were sent, from the simulated server.
   controller: EmailsController;
   // Started by the emails worker process only (worker.ts emails).
@@ -49,6 +53,7 @@ export const createEmailsFeature = ({
   config,
 }: Dependencies): EmailsFeature => {
   const queue = createEmailsQueue({ url: queueUrl, logger });
+  const producer = createEmailsProducer({ queue, logger });
 
   const startConsumer = (): JobWorker => {
     const deadLetterQueue = createEmailsDeadLetterQueue({
@@ -86,7 +91,12 @@ export const createEmailsFeature = ({
   };
 
   return {
-    producer: createEmailsProducer({ queue, logger }),
+    producer,
+    relay: createEmailsRelay({
+      emailsRepository: createPostgresEmailsRepository({ database }),
+      producer,
+      logger,
+    }),
     controller: createEmailsController({
       sentEmailsService: createSentEmailsService({
         emailsRepository: createPostgresEmailsRepository({ database }),

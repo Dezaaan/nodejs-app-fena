@@ -318,4 +318,26 @@ export const createPostgresPaymentsRepository = ({
       [attemptId, error],
     );
   },
+
+  takeStale: async (olderThanMs, limit) => {
+    const result = await database.query<{ id: string }>(
+      `
+        UPDATE payment_attempts
+        SET updated_at = current_timestamp
+        WHERE id IN (
+          SELECT id
+          FROM payment_attempts
+          WHERE status IN ('requested', 'processing')
+            AND updated_at <= current_timestamp - $1 * interval '1 millisecond'
+          ORDER BY updated_at
+          LIMIT $2
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id
+      `,
+      [olderThanMs, limit],
+    );
+
+    return result.rows.map((row) => row.id);
+  },
 });

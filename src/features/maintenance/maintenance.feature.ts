@@ -1,6 +1,8 @@
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { JobWorker } from "../../infrastructure/queue/jobQueue.js";
+import type { EmailsRelay } from "../emails/emails.relay.js";
 import type { OrdersService } from "../orders/orders.service.js";
+import type { PaymentsRelay } from "../payments/payments.relay.js";
 import { startMaintenanceConsumer } from "./maintenance.consumer.js";
 import { createMaintenanceQueue } from "./maintenance.queue.js";
 import type { MaintenanceTask } from "./maintenance.types.js";
@@ -8,6 +10,7 @@ import type { MaintenanceTask } from "./maintenance.types.js";
 // How often each task runs. An unpaid order is expired at most this long
 // after its expiresAt.
 export const EXPIRE_ORDERS_EVERY_MS = 30_000;
+export const OUTBOX_RELAY_EVERY_MS = 30_000;
 
 export type MaintenanceFeature = {
   tasks: MaintenanceTask[];
@@ -22,12 +25,16 @@ type Dependencies = {
   logger: Logger;
   queueUrl: string;
   ordersService: OrdersService;
+  paymentsRelay: PaymentsRelay;
+  emailsRelay: EmailsRelay;
 };
 
 export const createMaintenanceFeature = ({
   logger,
   queueUrl,
   ordersService,
+  paymentsRelay,
+  emailsRelay,
 }: Dependencies): MaintenanceFeature => {
   const queue = createMaintenanceQueue({ url: queueUrl, logger });
 
@@ -37,6 +44,20 @@ export const createMaintenanceFeature = ({
       everyMs: EXPIRE_ORDERS_EVERY_MS,
       run: async () => {
         await ordersService.expireOverdueOrders();
+      },
+    },
+    {
+      name: "outbox-relay",
+      everyMs: OUTBOX_RELAY_EVERY_MS,
+      run: async () => {
+        // Both run even if one fails; the run fails if either did.
+        const results = await Promise.allSettled([
+          paymentsRelay.relay(),
+          emailsRelay.relay(),
+        ]);
+        const failed = results.find((result) => result.status === "rejected");
+
+        if (failed) throw failed.reason;
       },
     },
   ];

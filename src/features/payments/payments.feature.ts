@@ -12,12 +12,16 @@ import {
   createPaymentsDeadLetterQueue,
   createPaymentsQueue,
 } from "./payments.queue.js";
+import { createPaymentsRelay, type PaymentsRelay } from "./payments.relay.js";
 import { createPostgresPaymentsRepository } from "./payments.repository.postgres.js";
 import { createPaymentsService } from "./payments.service.js";
 import { createSimulatedPaymentProvider } from "./simulatedPaymentProvider.js";
 
 export type PaymentsFeature = {
   producer: PaymentsProducer;
+  // Queues again the attempts whose job was lost; the maintenance worker
+  // runs it.
+  relay: PaymentsRelay;
   // Started by the payments worker process only (worker.ts payments).
   startConsumer(): JobWorker;
   // Closes the producer's queue connection, if one was opened.
@@ -78,6 +82,11 @@ export const createPaymentsFeature = ({
 
   return {
     producer,
+    relay: createPaymentsRelay({
+      paymentsRepository: createPostgresPaymentsRepository({ database }),
+      producer,
+      logger,
+    }),
     startConsumer,
     close: () => queue.close(),
   };

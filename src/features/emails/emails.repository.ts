@@ -25,6 +25,13 @@ export type EmailsRepository = {
   // No try got through: the email waits for the redrive job.
   markDead(emailId: string, error: string): Promise<void>;
 
+  // Up to `limit` emails still waiting for a worker (pending) or being
+  // sent (sending) that haven't changed for `olderThanMs`: their job may
+  // have been lost, or never added. Each is marked as changed now, so the
+  // next call doesn't take it again straight away, and two calls at once
+  // never take the same one.
+  takeStale(olderThanMs: number, limit: number): Promise<string[]>;
+
   // The order's email of this type; `email` is null until it is asked
   // for (the order is paid, or refunded). Null when there is no such order.
   findOrderEmail(

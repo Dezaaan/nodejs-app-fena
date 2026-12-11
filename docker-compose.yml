@@ -169,8 +169,9 @@ services:
       - postgres
       - redis-queue
 
-  # Runs the scheduled maintenance jobs: expiring unpaid orders. One is
-  # enough; a second takes over a run when the first is busy or down.
+  # Runs the scheduled maintenance jobs: expiring unpaid orders and the
+  # outbox relay. One is enough; a second takes over a run when the first
+  # is busy or down.
   maintenance-worker:
     build: .
     profiles: ["scaling"]
