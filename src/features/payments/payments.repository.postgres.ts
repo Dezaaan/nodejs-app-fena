@@ -86,6 +86,7 @@ type ClaimedAttemptRow = {
   kind: PaymentAttemptKind;
   amount_minor: number;
   currency: Currency;
+  charge_reference: string | null;
 };
 
 type Dependencies = {
@@ -106,7 +107,13 @@ export const createPostgresPaymentsRepository = ({
           AND orders.id = attempt.order_id
           AND attempt.status IN ('requested', 'processing')
         RETURNING attempt.id, attempt.order_id, attempt.kind,
-          attempt.amount_minor, orders.currency
+          attempt.amount_minor, orders.currency,
+          CASE WHEN attempt.kind = 'refund' THEN (
+            SELECT charge.provider_reference
+            FROM payment_attempts AS charge
+            WHERE charge.order_id = attempt.order_id
+              AND charge.kind = 'charge' AND charge.status = 'succeeded'
+          ) END AS charge_reference
       `,
       [attemptId],
     );
@@ -119,6 +126,7 @@ export const createPostgresPaymentsRepository = ({
           kind: row.kind,
           amountMinor: row.amount_minor,
           currency: row.currency,
+          chargeReference: row.charge_reference,
         }
       : null;
   },
@@ -200,6 +208,36 @@ export const createPostgresPaymentsRepository = ({
       });
 
       return { answered: true, orderUpdated, emailId };
+    }),
+
+  completeRefund: (attemptId, result) =>
+    withTransaction(database, async (client) => {
+      const attempt = await client.query<{ order_id: string }>(
+        `
+          UPDATE payment_attempts
+          SET status = 'succeeded', provider_reference = $2,
+            completed_at = current_timestamp, updated_at = current_timestamp
+          WHERE id = $1 AND status = 'processing'
+          RETURNING order_id
+        `,
+        [attemptId, result.reference],
+      );
+      const orderId = attempt.rows[0]?.order_id;
+
+      if (!orderId) return { answered: false, orderUpdated: false };
+
+      // The order keeps its status: it was completed (or abandoned, for a
+      // charge that came too late), then refunded.
+      const order = await client.query(
+        `
+          UPDATE orders
+          SET payment_status = 'refunded', updated_at = current_timestamp
+          WHERE id = $1 AND payment_status = 'refund_pending'
+        `,
+        [orderId],
+      );
+
+      return { answered: true, orderUpdated: order.rowCount === 1 };
     }),
 
   markDead: async (attemptId, error) => {

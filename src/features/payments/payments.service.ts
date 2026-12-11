@@ -2,7 +2,10 @@ import type { Logger } from "../../infrastructure/createLogger.js";
 import { PermanentJobError } from "../../infrastructure/queue/jobQueue.js";
 import type { EmailsProducer } from "../emails/emails.producer.js";
 import type { PaymentProvider } from "./paymentProvider.js";
-import type { PaymentsRepository } from "./payments.repository.js";
+import type {
+  ClaimedAttempt,
+  PaymentsRepository,
+} from "./payments.repository.js";
 
 // Carries out payment attempts: what the payments worker runs for each job.
 export type PaymentsService = {
@@ -30,6 +33,75 @@ export const createPaymentsService = ({
   emailsProducer,
   logger,
 }: Dependencies): PaymentsService => {
+  // Asks the provider, keeping the error of a try that got no answer, for
+  // people to see why the payment is late. The
+  // job's own error is the one that matters, so a failure to keep it is
+  // only logged.
+  const ask = async <T>(attemptId: string, call: () => Promise<T>) => {
+    try {
+      return await call();
+    } catch (error) {
+      await paymentsRepository
+        .recordError(attemptId, messageOf(error))
+        .catch((recordError: unknown) => {
+          logger.error("Failed to record a payment error", {
+            attemptId,
+            error: recordError,
+          });
+        });
+
+      throw error;
+    }
+  };
+
+  const refund = async (attempt: ClaimedAttempt): Promise<void> => {
+    // A refund is only asked for an order that was charged.
+    if (!attempt.chargeReference) {
+      throw new PermanentJobError(
+        `Refund ${attempt.id} has no charge to give back`,
+      );
+    }
+
+    const { chargeReference } = attempt;
+    const result = await ask(attempt.id, () =>
+      paymentProvider.refund({
+        idempotencyKey: attempt.id,
+        chargeReference,
+        amountMinor: attempt.amountMinor,
+        currency: attempt.currency,
+      }),
+    );
+
+    const { answered, orderUpdated } = await paymentsRepository.completeRefund(
+      attempt.id,
+      result,
+    );
+
+    if (!answered) {
+      logger.info("Payment attempt already answered", {
+        attemptId: attempt.id,
+      });
+
+      return;
+    }
+
+    if (!orderUpdated) {
+      logger.warn("Refund answered for an order not waiting for it", {
+        attemptId: attempt.id,
+        orderId: attempt.orderId,
+      });
+
+      return;
+    }
+
+    logger.info("Order refunded", {
+      attemptId: attempt.id,
+      orderId: attempt.orderId,
+      amountMinor: attempt.amountMinor,
+      currency: attempt.currency,
+    });
+  };
+
   const process = async (attemptId: string): Promise<void> => {
     const attempt = await paymentsRepository.claim(attemptId);
 
@@ -47,33 +119,20 @@ export const createPaymentsService = ({
       return;
     }
 
-    if (attempt.kind !== "charge") {
-      throw new PermanentJobError(`Refunds aren't supported yet`);
+    if (attempt.kind === "refund") {
+      await refund(attempt);
+
+      return;
     }
 
-    let result;
-
-    try {
-      result = await paymentProvider.charge({
+    const result = await ask(attempt.id, () =>
+      paymentProvider.charge({
         idempotencyKey: attempt.id,
         orderId: attempt.orderId,
         amountMinor: attempt.amountMinor,
         currency: attempt.currency,
-      });
-    } catch (error) {
-      // Kept so people can see why the payment is late. The job's own
-      // error is the one that matters, so a failure here is only logged.
-      await paymentsRepository
-        .recordError(attempt.id, messageOf(error))
-        .catch((recordError: unknown) => {
-          logger.error("Failed to record a payment error", {
-            attemptId,
-            error: recordError,
-          });
-        });
-
-      throw error;
-    }
+      }),
+    );
 
     const { answered, orderUpdated, emailId } =
       await paymentsRepository.completeCharge(attempt.id, result);

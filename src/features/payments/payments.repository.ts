@@ -1,5 +1,5 @@
 import type { Currency } from "../orders/orders.types.js";
-import type { ChargeResult } from "./paymentProvider.js";
+import type { ChargeResult, RefundResult } from "./paymentProvider.js";
 import type {
   PaymentAttemptKind,
   PaymentAttemptStatus,
@@ -12,6 +12,9 @@ export type ClaimedAttempt = {
   kind: PaymentAttemptKind;
   amountMinor: number;
   currency: Currency;
+  // For a refund: the provider's reference of the order's charge, which it
+  // gives back. Null for a charge.
+  chargeReference: string | null;
 };
 
 export type PaymentsRepository = {
@@ -40,6 +43,15 @@ export type PaymentsRepository = {
     orderUpdated: boolean;
     emailId: string | null;
   }>;
+
+  // Records that the provider refunded, and marks the order's payment
+  // refunded, in one transaction. `answered` is false when the attempt
+  // already had its answer (its job ran twice); `orderUpdated` is false
+  // when the order wasn't waiting for this refund.
+  completeRefund(
+    attemptId: string,
+    result: RefundResult,
+  ): Promise<{ answered: boolean; orderUpdated: boolean }>;
 
   // No try got an answer: the attempt waits for the redrive job.
   markDead(attemptId: string, error: string): Promise<void>;
