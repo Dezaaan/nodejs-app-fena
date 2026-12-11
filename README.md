@@ -183,7 +183,7 @@ An order a coupon makes free (total 0) is paid as soon as it is placed, with not
 - A provider that gives no answer (down, timed out) is asked again with the same key, 5 tries over about 30 seconds. Then the attempt is marked `dead`, with the last error, and the job goes to the `payments-dead-letter` queue. The order's payment stays `processing`: the provider may have charged. The redrive job sends it again once the provider is back.
 - A charge that arrives after the order expired leaves the order `abandoned`; that charge is to be refunded.
 
-The provider is simulated ([src/features/payments/simulatedPaymentProvider.ts](src/features/payments/simulatedPaymentProvider.ts)), behind the `PaymentProvider` type a real one would implement. It answers after 0.5 to 2 seconds and declines 15% of charges (`PAYMENT_FAILURE_RATE`), with a reason such as "Insufficient funds". The answer is worked out from the idempotency key, so asking again with the same key gives the same answer from any worker.
+The provider is simulated ([src/features/payments/simulatedPaymentProvider.ts](src/features/payments/simulatedPaymentProvider.ts)), behind the `PaymentProvider` type a real one would implement. It answers after 3 to 5 seconds, slow enough for the order's page to show the payment under way, and declines 30% of charges (`PAYMENT_FAILURE_RATE`), with a reason such as "Insufficient funds". The answer is worked out from the idempotency key, so asking again with the same key gives the same answer from any worker.
 
 ## Emails
 
@@ -224,9 +224,9 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `QUEUE_REDIS_URL`               | Yes      |                 | Redis for background jobs (a separate instance), ending in a database number |
 | `STORAGE_DIR`                   | No       | `storage/files` | Where files written by the app are stored; shared by every copy and worker   |
 | `PAYMENTS_WORKER_CONCURRENCY`   | No       | `10`            | Payments one payments worker process carries out at the same time            |
-| `PAYMENT_FAILURE_RATE`          | No       | `0.15`          | Share of charges the simulated provider declines, from 0 to 1                |
-| `PAYMENT_MIN_LATENCY_MS`        | No       | `500`           | Shortest time the simulated provider takes to answer                         |
-| `PAYMENT_MAX_LATENCY_MS`        | No       | `2000`          | Longest time the simulated provider takes to answer                          |
+| `PAYMENT_FAILURE_RATE`          | No       | `0.3`           | Share of charges the simulated provider declines, from 0 to 1                |
+| `PAYMENT_MIN_LATENCY_MS`        | No       | `3000`          | Shortest time the simulated provider takes to answer                         |
+| `PAYMENT_MAX_LATENCY_MS`        | No       | `5000`          | Longest time the simulated provider takes to answer                          |
 | `EMAILS_WORKER_CONCURRENCY`     | No       | `5`             | Emails one emails worker process sends at the same time                      |
 | `EMAIL_FAILURE_RATE`            | No       | `0.1`           | Share of tries the simulated email server fails, from 0 to 1                 |
 | `EMAIL_FROM`                    | No       | see Emails      | Sender of the emails customers get                                           |

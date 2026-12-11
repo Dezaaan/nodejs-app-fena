@@ -44,10 +44,11 @@ const envSchema = z.object({
   PAYMENTS_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(10),
 
   // The simulated payment provider: the share of charges it declines (0 to
-  // 1), and how long it takes to answer.
-  PAYMENT_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0.15),
-  PAYMENT_MIN_LATENCY_MS: z.coerce.number().int().nonnegative().default(500),
-  PAYMENT_MAX_LATENCY_MS: z.coerce.number().int().nonnegative().default(2000),
+  // 1), and how long it takes to answer. Slow enough for the order's page
+  // to show the payment under way.
+  PAYMENT_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0.3),
+  PAYMENT_MIN_LATENCY_MS: z.coerce.number().int().nonnegative().default(3000),
+  PAYMENT_MAX_LATENCY_MS: z.coerce.number().int().nonnegative().default(5000),
 
   // Emails one emails worker process sends at the same time.
   EMAILS_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
