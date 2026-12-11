@@ -1,19 +1,11 @@
-// Runs background jobs, started apart from the API (npm run dev:worker,
-// node dist/worker.js), so a heavy job never slows down requests, and
-// workers scale on their own.
+// Runs background jobs, started apart from the API, so a slow job never
+// slows down requests.
 //
-// No feature has background jobs yet. To add one, the feature creates its
-// queue with createJobQueue() (the API adds jobs to it), and a worker for it
-// is started below:
-//   workers.push(
-//     startJobWorker({
-//       name: REPORTS_QUEUE,
-//       url: config.queue.url,
-//       concurrency: config.worker.concurrency,
-//       logger,
-//       process: reports.processReport,
-//     }),
-//   );
+// Each queue has its own consumer, and a process runs the ones named when
+// it starts, so each queue's workers scale on their own:
+//   node dist/worker.js payments   only payments
+//   node dist/worker.js            every queue (handy on one machine)
+import type { AppContainer } from "./app/container.types.js";
 import { createContainer } from "./app/container.js";
 import { createConfig } from "./config/config.js";
 import { createEnv } from "./config/env.js";
@@ -25,26 +17,36 @@ import type { JobWorker } from "./infrastructure/queue/jobQueue.js";
 // the stopped job) and restarts from the beginning.
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 
+const CONSUMERS: Record<string, (container: AppContainer) => JobWorker> = {
+  payments: (container) => container.features.payments.startConsumer(),
+};
+
+// The queues named on the command line, or all of them.
+const chooseQueues = (names: string[]): string[] => {
+  const unknown = names.filter((name) => !(name in CONSUMERS));
+
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown queue: ${unknown.join(", ")}. Known queues: ${Object.keys(CONSUMERS).join(", ")}`,
+    );
+  }
+
+  return names.length > 0 ? [...new Set(names)] : Object.keys(CONSUMERS);
+};
+
 const start = async (): Promise<void> => {
+  const queues = chooseQueues(process.argv.slice(2));
   const config = createConfig(createEnv());
   const container = createContainer(config);
   const { database, redis, logger } = container.infrastructure;
+  const { features } = container;
 
   await database.healthCheck();
 
-  const workers: JobWorker[] = [];
-
-  if (workers.length === 0) {
-    logger.info("Worker has no background jobs to run yet, stopping");
-
-    await Promise.all([database.close(), redis.close()]);
-
-    return;
-  }
+  const workers = queues.map((queue) => CONSUMERS[queue]!(container));
 
   logger.info("Worker started", {
-    queues: workers.length,
-    concurrency: config.worker.concurrency,
+    queues,
     environment: config.app.environment,
   });
 
@@ -69,7 +71,11 @@ const start = async (): Promise<void> => {
     try {
       // Waits for running jobs before closing the connections they use.
       await Promise.all(workers.map((worker) => worker.close()));
-      await Promise.all([database.close(), redis.close()]);
+      await Promise.all([
+        database.close(),
+        redis.close(),
+        features.payments.close(),
+      ]);
 
       logger.info("Worker stopped successfully");
 

@@ -1,0 +1,27 @@
+import type { Currency } from "../orders/orders.types.js";
+
+// The company that takes the money (a card processor). The payments worker
+// is its only caller, so a slow or unreachable provider never holds up a
+// request.
+
+export type ChargeRequest = {
+  // Charging twice with the same key charges once and answers the same
+  // again. The payment attempt's id, so a job run twice, or sent again from
+  // the dead-letter queue, can't charge the customer twice.
+  idempotencyKey: string;
+  orderId: string;
+  amountMinor: number;
+  currency: Currency;
+};
+
+// A decline is an answer, not an error: asking again won't change it.
+export type ChargeResult =
+  | { outcome: "succeeded"; reference: string }
+  | { outcome: "declined"; reason: string };
+
+export type PaymentProvider = {
+  // Throws when there is no answer (the provider is down, or timed out):
+  // the charge may or may not have happened, so the job asks again with
+  // the same key.
+  charge(request: ChargeRequest): Promise<ChargeResult>;
+};

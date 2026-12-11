@@ -1,5 +1,6 @@
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { Database } from "../../infrastructure/database/database.types.js";
+import type { PaymentsProducer } from "../payments/payments.producer.js";
 import {
   createOrdersController,
   type OrdersController,
@@ -15,14 +16,17 @@ export type OrdersFeature = {
 type Dependencies = {
   database: Database;
   logger: Logger;
+  paymentsProducer: PaymentsProducer;
 };
 
 export const createOrdersFeature = ({
   database,
   logger,
+  paymentsProducer,
 }: Dependencies): OrdersFeature => {
   const service = createOrdersService({
     ordersRepository: createPostgresOrdersRepository({ database }),
+    paymentsProducer,
     logger,
   });
 

@@ -79,3 +79,26 @@ export const orderNotFound = () =>
     code: "ORDER_NOT_FOUND",
     message: "Order not found",
   });
+
+// Why an order can't be paid for again.
+
+export const orderAlreadyPaid = () =>
+  new AppError({
+    statusCode: 409,
+    code: "ORDER_ALREADY_PAID",
+    message: "This order has already been paid",
+  });
+
+export const orderExpired = () =>
+  new AppError({
+    statusCode: 409,
+    code: "ORDER_EXPIRED",
+    message: "This order has expired; place it again",
+  });
+
+export const paymentInProgress = () =>
+  new AppError({
+    statusCode: 409,
+    code: "PAYMENT_IN_PROGRESS",
+    message: "A payment for this order is already in progress",
+  });

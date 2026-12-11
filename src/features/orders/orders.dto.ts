@@ -1,3 +1,8 @@
+import type {
+  PaymentAttempt,
+  PaymentAttemptKind,
+  PaymentAttemptStatus,
+} from "../payments/payments.types.js";
 import type { ProductCategory } from "../products/products.types.js";
 import type { CustomerWithCoupons } from "./orders.service.js";
 import type {
@@ -41,12 +46,23 @@ export type OrderQuoteResponseDto = AmountsDto & {
   items: OrderItemDto[];
 };
 
+export type PaymentAttemptDto = {
+  id: string;
+  kind: PaymentAttemptKind;
+  status: PaymentAttemptStatus;
+  amountMinor: number;
+  failureReason: string | null;
+  createdAt: string;
+  completedAt: string | null;
+};
+
 export type OrderResponseDto = OrderQuoteResponseDto & {
   id: string;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
   expiresAt: string;
   createdAt: string;
+  payments: PaymentAttemptDto[];
 };
 
 export const mapPricedOrderToDto = (
@@ -80,6 +96,18 @@ export const mapPricedOrderToDto = (
   totalMinor: order.totalMinor,
 });
 
+const mapPaymentAttemptToDto = (
+  attempt: PaymentAttempt,
+): PaymentAttemptDto => ({
+  id: attempt.id,
+  kind: attempt.kind,
+  status: attempt.status,
+  amountMinor: attempt.amountMinor,
+  failureReason: attempt.failureReason,
+  createdAt: attempt.createdAt.toISOString(),
+  completedAt: attempt.completedAt?.toISOString() ?? null,
+});
+
 export const mapOrderToDto = (order: Order): OrderResponseDto => ({
   id: order.id,
   status: order.status,
@@ -87,6 +115,7 @@ export const mapOrderToDto = (order: Order): OrderResponseDto => ({
   expiresAt: order.expiresAt.toISOString(),
   createdAt: order.createdAt.toISOString(),
   ...mapPricedOrderToDto(order),
+  payments: order.payments.map(mapPaymentAttemptToDto),
 });
 
 // Whether a coupon is expired or used isn't sent: choosing one gets the

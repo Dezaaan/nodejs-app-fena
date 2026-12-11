@@ -21,6 +21,7 @@ export const createOrdersRoutes = ({
   router.post("/quote", ordersController.quote);
   router.post("/", ordersController.place);
   router.get("/:orderId", ordersController.getOrder);
+  router.post("/:orderId/payments", ordersController.retryPayment);
 
   return router;
 };

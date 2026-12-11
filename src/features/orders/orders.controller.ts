@@ -21,6 +21,7 @@ export type OrdersController = {
   quote: RequestHandler;
   place: RequestHandler;
   getOrder: RequestHandler;
+  retryPayment: RequestHandler;
   listOrders: RequestHandler;
 };
 
@@ -81,6 +82,19 @@ export const createOrdersController = ({
     },
   );
 
+  // 202: the charge is under way. The order's page follows it.
+  const retryPayment = validatedHandler(
+    { params: orderParamsSchema },
+    async ({ params }, response) => {
+      const order = await ordersService.retryPayment(params.orderId);
+
+      response
+        .status(202)
+        .location(`/api/v1/orders/${order.id}`)
+        .json(mapOrderToDto(order));
+    },
+  );
+
   const listOrders = validatedHandler(
     { query: ordersQuerySchema },
     async ({ query }, response) => {
@@ -90,5 +104,5 @@ export const createOrdersController = ({
     },
   );
 
-  return { findCustomer, quote, place, getOrder, listOrders };
+  return { findCustomer, quote, place, getOrder, retryPayment, listOrders };
 };

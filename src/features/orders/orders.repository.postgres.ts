@@ -4,6 +4,11 @@ import type {
 } from "../../infrastructure/database/database.types.js";
 import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
+import {
+  findPaymentAttempts,
+  insertPaymentAttempt,
+} from "../payments/payments.repository.postgres.js";
+import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { ProductCategory } from "../products/products.types.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
 import type {
@@ -160,7 +165,11 @@ const mapItemRow = (row: OrderItemRow): OrderLine => ({
   totalMinor: row.total_minor,
 });
 
-const mapOrderRow = (row: OrderRow, items: OrderItemRow[]): Order => ({
+const mapOrderRow = (
+  row: OrderRow,
+  items: OrderItemRow[],
+  payments: PaymentAttempt[],
+): Order => ({
   id: row.id,
   customerId: row.customer_id,
   customerEmail: row.customer_email,
@@ -186,6 +195,7 @@ const mapOrderRow = (row: OrderRow, items: OrderItemRow[]): Order => ({
   paymentStatus: row.payment_status,
   expiresAt: row.expires_at,
   createdAt: row.created_at,
+  payments,
 });
 
 const createStore = (db: Queryable): OrdersStore => ({
@@ -361,8 +371,50 @@ const createStore = (db: Queryable): OrdersStore => ({
     );
   },
 
+  insertPaymentAttempt: (attempt) => insertPaymentAttempt(db, attempt),
+
+  findOrderPaymentState: async (orderId, { lock = false } = {}) => {
+    const result = await db.query<{
+      id: string;
+      status: OrderStatus;
+      payment_status: PaymentStatus;
+      total_minor: number;
+      expires_at: Date;
+    }>(
+      `
+        SELECT id, status, payment_status, total_minor, expires_at
+        FROM orders
+        WHERE id = $1
+        ${lock ? "FOR UPDATE" : ""}
+      `,
+      [orderId],
+    );
+    const row = result.rows[0];
+
+    return row
+      ? {
+          id: row.id,
+          status: row.status,
+          paymentStatus: row.payment_status,
+          totalMinor: row.total_minor,
+          expiresAt: row.expires_at,
+        }
+      : null;
+  },
+
+  setPaymentStatus: async (orderId, paymentStatus) => {
+    await db.query(
+      `
+        UPDATE orders
+        SET payment_status = $2, updated_at = current_timestamp
+        WHERE id = $1
+      `,
+      [orderId, paymentStatus],
+    );
+  },
+
   findOrderById: async (orderId) => {
-    const [orderResult, itemsResult] = await Promise.all([
+    const [orderResult, itemsResult, payments] = await Promise.all([
       db.query<OrderRow>(
         `
           SELECT orders.id, orders.customer_id,
@@ -393,10 +445,11 @@ const createStore = (db: Queryable): OrdersStore => ({
         `,
         [orderId],
       ),
+      findPaymentAttempts(db, orderId),
     ]);
     const row = orderResult.rows[0];
 
-    return row ? mapOrderRow(row, itemsResult.rows) : null;
+    return row ? mapOrderRow(row, itemsResult.rows, payments) : null;
   },
 
   findOrderIdByIdempotencyKey: async (key) => {

@@ -39,8 +39,15 @@ const envSchema = z.object({
   // a file another one wrote.
   STORAGE_DIR: z.string().min(1).default("storage/files"),
 
-  // Jobs one worker process runs at the same time.
-  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  // Payments one payments worker process carries out at the same time. A
+  // payment mostly waits for the provider, so a process can run many.
+  PAYMENTS_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(10),
+
+  // The simulated payment provider: the share of charges it declines (0 to
+  // 1), and how long it takes to answer.
+  PAYMENT_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0.15),
+  PAYMENT_MIN_LATENCY_MS: z.coerce.number().int().nonnegative().default(500),
+  PAYMENT_MAX_LATENCY_MS: z.coerce.number().int().nonnegative().default(2000),
 
   CLIENT_ORIGIN: z.url(),
 
@@ -82,7 +89,12 @@ const envSchema = z.object({
 export type Env = z.infer<typeof envSchema>;
 
 export const createEnv = (): Env => {
-  const result = envSchema.safeParse(process.env);
+  const result = envSchema
+    .refine((env) => env.PAYMENT_MAX_LATENCY_MS >= env.PAYMENT_MIN_LATENCY_MS, {
+      message: "Must not be below PAYMENT_MIN_LATENCY_MS",
+      path: ["PAYMENT_MAX_LATENCY_MS"],
+    })
+    .safeParse(process.env);
   if (!result.success) {
     console.error(
       "Invalid environment variables:",
