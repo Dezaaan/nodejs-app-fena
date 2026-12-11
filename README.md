@@ -11,13 +11,27 @@ The API is served under `/api/v1`. It comes with accounts, sessions and roles, R
 
 ## Getting started
 
+The shop is two repositories: this backend and the frontend, [react-app-fena](https://github.com/Dezaaan/react-app-fena). Clone them side by side, so the backend finds the frontend at `../react-app-fena` (or set `FRONTEND_DIR` to its folder):
+
 ```bash
-npm install
+git clone https://github.com/Dezaaan/nodejs-app-fena.git
+git clone https://github.com/Dezaaan/react-app-fena.git
+
+cd react-app-fena && npm install && cd ..
+cd nodejs-app-fena && npm install
 cp .env.example .env   # then set JWT_SECRET to a random value
 npm run dev
 ```
 
-`npm run dev` starts PostgreSQL, both Redis instances and Adminer in Docker, waits until they accept connections, applies any new migrations, loads the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept), and starts the API, a payments worker and an emails worker with reload (their logs are prefixed `[api]`, `[payments]` and `[emails]`). The app listens on the `PORT` set in `.env`.
+Then open **http://localhost:5173**. Use `localhost`, not `127.0.0.1`: the login cookie is only sent to the site it came from.
+
+`npm run dev` starts the whole shop for development in one terminal:
+
+1. PostgreSQL, both Redis instances and Adminer in Docker, waiting until they accept connections.
+2. Any new migrations, then the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept).
+3. One API, one payments worker, one emails worker and the frontend's dev server, each reloading when its code changes. Their logs are prefixed `[api]`, `[payments]`, `[emails]` and `[web]`. The API listens on the `PORT` set in `.env` (3000), and the frontend on 5173, forwarding `/api` to the API.
+
+`npm run dev:backend` does the same without the frontend, for working on the API alone. To run the shop as in production, with several copies of the API and the workers, see [Production-like environment](#production-like-environment).
 
 Stopping them with Ctrl+C leaves the containers running, so the next start is quick. `npm run services:down` stops them; the database is kept.
 
@@ -364,25 +378,26 @@ nginx sends each request to the copy with the fewest requests in progress and no
 
 ## Scripts
 
-| Script                                          | Description                                          |
-| ----------------------------------------------- | ---------------------------------------------------- |
-| `npm run dev`                                   | Start the containers, migrate and start with reload  |
-| `npm run dev:api` / `npm run dev:payments`      | Start only the API or a payments worker, with reload |
-| `npm run dev:emails`                            | Start only an emails worker, with reload             |
-| `npm run dev:worker`                            | Start one worker for every queue, with reload        |
-| `npm run services:up` / `npm run services:down` | Start or stop the containers                         |
-| `npm run services:logs`                         | Follow the container logs                            |
-| `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx              |
-| `npm run production:up` / `production:down`     | Start or remove the production-like shop             |
-| `npm run production:logs`                       | Follow the production-like shop's logs               |
-| `npm run db:seed:shop`                          | Add the generated shop to the database               |
-| `npm run build` / `npm start`                   | Compile and run the build                            |
-| `npm run start:worker`                          | Run the built worker, for every queue                |
-| `npm run lint` / `npm run format:check`         | Check code quality                                   |
-| `npm run typecheck`                             | Check types                                          |
-| `npm run db:create-migration <name>`            | Create a migration                                   |
-| `npm run db:migrate` / `npm run db:rollback`    | Apply or undo a migration                            |
-| `npm run user:set-role -- <email> <role>`       | Change a user's role                                 |
+| Script                                          | Description                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `npm run dev`                                   | Start the whole shop: containers, migrations, seed, the API, one worker of each kind and the frontend, with reload |
+| `npm run dev:backend`                           | The same without the frontend                                                                                      |
+| `npm run dev:api` / `npm run dev:payments`      | Start only the API or a payments worker, with reload                                                               |
+| `npm run dev:emails`                            | Start only an emails worker, with reload                                                                           |
+| `npm run dev:worker`                            | Start one worker for every queue, with reload                                                                      |
+| `npm run services:up` / `npm run services:down` | Start or stop the containers                                                                                       |
+| `npm run services:logs`                         | Follow the container logs                                                                                          |
+| `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx                                                                            |
+| `npm run production:up` / `production:down`     | Start or remove the production-like shop                                                                           |
+| `npm run production:logs`                       | Follow the production-like shop's logs                                                                             |
+| `npm run db:seed:shop`                          | Add the generated shop to the database                                                                             |
+| `npm run build` / `npm start`                   | Compile and run the build                                                                                          |
+| `npm run start:worker`                          | Run the built worker, for every queue                                                                              |
+| `npm run lint` / `npm run format:check`         | Check code quality                                                                                                 |
+| `npm run typecheck`                             | Check types                                                                                                        |
+| `npm run db:create-migration <name>`            | Create a migration                                                                                                 |
+| `npm run db:migrate` / `npm run db:rollback`    | Apply or undo a migration                                                                                          |
+| `npm run user:set-role -- <email> <role>`       | Change a user's role                                                                                               |
 
 ## Project structure
 
