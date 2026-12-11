@@ -3,7 +3,23 @@ import { PermanentJobError } from "../../infrastructure/queue/jobQueue.js";
 import type { Order } from "../orders/orders.types.js";
 import type { EmailSender } from "./emailSender.js";
 import type { EmailsRepository } from "./emails.repository.js";
+import type { EmailType } from "./emails.types.js";
 import { renderOrderConfirmation } from "./orderConfirmationEmail.js";
+import { renderRefundConfirmation } from "./refundConfirmationEmail.js";
+
+// What each type of email says, worked out from the order when it is sent.
+const RENDERERS: Record<
+  EmailType,
+  (order: Order) => { subject: string; text: string }
+> = {
+  order_confirmation: renderOrderConfirmation,
+  refund_confirmation: renderRefundConfirmation,
+};
+
+const SENT_MESSAGES: Record<EmailType, string> = {
+  order_confirmation: "Order confirmation sent",
+  refund_confirmation: "Refund confirmation sent",
+};
 
 // Sends emails: what the emails worker runs for each job. Sending only
 // ever changes the email's row, never its order, so an email that fails
@@ -57,7 +73,7 @@ export const createEmailsService = ({
       throw new PermanentJobError(`Order ${email.orderId} not found`);
     }
 
-    const { subject, text } = renderOrderConfirmation(order);
+    const { subject, text } = RENDERERS[email.type](order);
 
     try {
       await emailSender.send({
@@ -87,7 +103,7 @@ export const createEmailsService = ({
       return;
     }
 
-    logger.info("Order confirmation sent", {
+    logger.info(SENT_MESSAGES[email.type], {
       emailId,
       orderId: order.id,
     });

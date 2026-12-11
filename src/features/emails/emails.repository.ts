@@ -25,9 +25,12 @@ export type EmailsRepository = {
   // No try got through: the email waits for the redrive job.
   markDead(emailId: string, error: string): Promise<void>;
 
-  // The order's confirmation email; `email` is null until the order is
-  // paid. Null when there is no such order.
-  findOrderConfirmation(orderId: string): Promise<{
+  // The order's email of this type; `email` is null until it is asked
+  // for (the order is paid, or refunded). Null when there is no such order.
+  findOrderEmail(
+    orderId: string,
+    type: EmailType,
+  ): Promise<{
     email: { id: string; status: EmailStatus; sentAt: Date | null } | null;
   } | null>;
 };

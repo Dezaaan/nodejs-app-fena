@@ -1,3 +1,4 @@
+import type { AppConfig } from "../../config/config.js";
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { Database } from "../../infrastructure/database/database.types.js";
 import type { EmailsProducer } from "../emails/emails.producer.js";
@@ -19,6 +20,7 @@ type Dependencies = {
   logger: Logger;
   paymentsProducer: PaymentsProducer;
   emailsProducer: EmailsProducer;
+  config: AppConfig["orders"];
 };
 
 export const createOrdersFeature = ({
@@ -26,16 +28,21 @@ export const createOrdersFeature = ({
   logger,
   paymentsProducer,
   emailsProducer,
+  config,
 }: Dependencies): OrdersFeature => {
   const service = createOrdersService({
     ordersRepository: createPostgresOrdersRepository({ database }),
     paymentsProducer,
     emailsProducer,
     logger,
+    refundWindowMs: config.refundWindowMs,
   });
 
   return {
     service,
-    controller: createOrdersController({ ordersService: service }),
+    controller: createOrdersController({
+      ordersService: service,
+      refundWindowMs: config.refundWindowMs,
+    }),
   };
 };

@@ -21,18 +21,19 @@ export const insertEmail = async (
   );
 };
 
-// The order's confirmation email, if it has one yet.
-export const findConfirmationEmail = async (
+// The order's email of this type, if it has one yet.
+export const findOrderEmail = async (
   db: Queryable,
   orderId: string,
+  type: EmailType,
 ): Promise<{ status: EmailStatus; sentAt: Date | null } | null> => {
   const result = await db.query<{ status: EmailStatus; sent_at: Date | null }>(
     `
       SELECT status, sent_at
       FROM email_notifications
-      WHERE order_id = $1 AND type = 'order_confirmation'
+      WHERE order_id = $1 AND type = $2
     `,
-    [orderId],
+    [orderId, type],
   );
   const row = result.rows[0];
 
@@ -100,7 +101,7 @@ export const createPostgresEmailsRepository = ({
     return result.rowCount === 1;
   },
 
-  findOrderConfirmation: async (orderId) => {
+  findOrderEmail: async (orderId, type) => {
     const result = await database.query<{
       email_id: string | null;
       status: EmailStatus | null;
@@ -110,10 +111,10 @@ export const createPostgresEmailsRepository = ({
         SELECT email.id AS email_id, email.status, email.sent_at
         FROM orders
         LEFT JOIN email_notifications AS email
-          ON email.order_id = orders.id AND email.type = 'order_confirmation'
+          ON email.order_id = orders.id AND email.type = $2
         WHERE orders.id = $1
       `,
-      [orderId],
+      [orderId, type],
     );
     const row = result.rows[0];
 

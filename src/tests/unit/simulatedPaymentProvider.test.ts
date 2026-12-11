@@ -85,4 +85,33 @@ describe("simulated payment provider", () => {
       expect(ms).toBeLessThanOrEqual(2000);
     }
   });
+
+  describe("refunds", () => {
+    const refund = (idempotencyKey = randomUUID()) => ({
+      idempotencyKey,
+      chargeReference: "sim_ch_123",
+      amountMinor: 1200,
+      currency: "GBP" as const,
+    });
+
+    it("accepts every refund, even when it declines every charge", async () => {
+      const provider = providerWith(1);
+
+      await expect(provider.refund(refund())).resolves.toEqual({
+        reference: expect.stringMatching(/^sim_re_[0-9a-f]{24}$/),
+      });
+    });
+
+    it("gives the same reference for the same key", async () => {
+      const provider = providerWith(0);
+      const key = randomUUID();
+
+      const first = await provider.refund(refund(key));
+      const again = await provider.refund(refund(key));
+      const other = await provider.refund(refund());
+
+      expect(again).toEqual(first);
+      expect(other).not.toEqual(first);
+    });
+  });
 });

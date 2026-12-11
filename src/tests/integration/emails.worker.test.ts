@@ -223,6 +223,30 @@ describe("emails worker", () => {
     } satisfies EmailMessage);
   });
 
+  it("sends a refund confirmation for a refund email", async () => {
+    const server = serverAnswering(undefined);
+    const queue = startWorker(server);
+    const { orderId } = await paidOrderWithEmail();
+    const emailId = randomUUID();
+    await database.query(
+      `INSERT INTO email_notifications (id, order_id, type)
+       VALUES ($1, $2, 'refund_confirmation')`,
+      [emailId, orderId],
+    );
+
+    await queue.add(emailId, { emailId });
+
+    await waitFor(async () => {
+      expect((await emailRow(emailId)).status).toBe("sent");
+    });
+    expect(server.send).toHaveBeenCalledWith({
+      id: emailId,
+      to: "oliver@example.com",
+      subject: `Order #${orderId.slice(-8).toUpperCase()} refunded`,
+      text: expect.stringContaining("We have refunded £12.00"),
+    } satisfies EmailMessage);
+  });
+
   it("tries again when the email server fails, keeping the error", async () => {
     const server = serverAnswering(new Error("Connection refused"), undefined);
     const queue = startWorker(server);

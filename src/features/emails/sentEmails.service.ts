@@ -1,6 +1,7 @@
 import { orderNotFound } from "../orders/orders.errors.js";
 import { emailNotSent } from "./emails.errors.js";
 import type { EmailsRepository } from "./emails.repository.js";
+import type { EmailType } from "./emails.types.js";
 import type { DeliveredEmail, SimulatedMailbox } from "./simulatedMailbox.js";
 
 // The emails customers were sent, as they received them: what the order's
@@ -13,7 +14,7 @@ export type SentEmail = DeliveredEmail & {
 
 export type SentEmailsService = {
   // Fails with ORDER_NOT_FOUND, or EMAIL_NOT_SENT until the email is sent.
-  getConfirmation(orderId: string): Promise<SentEmail>;
+  getEmail(orderId: string, type: EmailType): Promise<SentEmail>;
 };
 
 type Dependencies = {
@@ -25,8 +26,8 @@ export const createSentEmailsService = ({
   emailsRepository,
   mailbox,
 }: Dependencies): SentEmailsService => ({
-  getConfirmation: async (orderId) => {
-    const found = await emailsRepository.findOrderConfirmation(orderId);
+  getEmail: async (orderId, type) => {
+    const found = await emailsRepository.findOrderEmail(orderId, type);
 
     if (!found) throw orderNotFound();
 

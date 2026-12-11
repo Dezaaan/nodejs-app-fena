@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { PaymentProvider } from "./paymentProvider.js";
 
 // Stands in for a real provider: it takes a while to answer and declines
-// some charges.
+// some charges. Refunds are always accepted.
 //
 // The answer is worked out from the idempotency key, so asking again with
 // the same key gives the same answer, from any worker and after a restart,
@@ -38,24 +38,37 @@ export const createSimulatedPaymentProvider = ({
   minLatencyMs,
   maxLatencyMs,
   sleep = defaultSleep,
-}: SimulatedPaymentProviderOptions): PaymentProvider => ({
-  charge: async ({ idempotencyKey }) => {
-    const digest = createHash("sha256").update(idempotencyKey).digest();
-
-    await sleep(
+}: SimulatedPaymentProviderOptions): PaymentProvider => {
+  const answerLater = () =>
+    sleep(
       Math.round(minLatencyMs + Math.random() * (maxLatencyMs - minLatencyMs)),
     );
 
-    if (fraction(digest, 0) < failureRate) {
-      return {
-        outcome: "declined",
-        reason: DECLINE_REASONS[digest[4]! % DECLINE_REASONS.length]!,
-      };
-    }
+  return {
+    charge: async ({ idempotencyKey }) => {
+      const digest = createHash("sha256").update(idempotencyKey).digest();
 
-    return {
-      outcome: "succeeded",
-      reference: `sim_ch_${digest.toString("hex", 8, 20)}`,
-    };
-  },
-});
+      await answerLater();
+
+      if (fraction(digest, 0) < failureRate) {
+        return {
+          outcome: "declined",
+          reason: DECLINE_REASONS[digest[4]! % DECLINE_REASONS.length]!,
+        };
+      }
+
+      return {
+        outcome: "succeeded",
+        reference: `sim_ch_${digest.toString("hex", 8, 20)}`,
+      };
+    },
+
+    refund: async ({ idempotencyKey }) => {
+      const digest = createHash("sha256").update(idempotencyKey).digest();
+
+      await answerLater();
+
+      return { reference: `sim_re_${digest.toString("hex", 8, 20)}` };
+    },
+  };
+};

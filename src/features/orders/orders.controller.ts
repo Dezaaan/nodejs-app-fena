@@ -15,6 +15,7 @@ import {
   ordersQuerySchema,
 } from "./orders.schema.js";
 import type { OrdersService } from "./orders.service.js";
+import type { Order } from "./orders.types.js";
 
 export type OrdersController = {
   findCustomer: RequestHandler;
@@ -22,16 +23,22 @@ export type OrdersController = {
   place: RequestHandler;
   getOrder: RequestHandler;
   retryPayment: RequestHandler;
+  requestRefund: RequestHandler;
   listOrders: RequestHandler;
 };
 
 type Dependencies = {
   ordersService: OrdersService;
+  // How long after paying a customer may ask for a refund.
+  refundWindowMs: number;
 };
 
 export const createOrdersController = ({
   ordersService,
+  refundWindowMs,
 }: Dependencies): OrdersController => {
+  const toDto = (order: Order) => mapOrderToDto(order, refundWindowMs);
+
   const findCustomer = validatedHandler(
     { body: customerLookupSchema },
     async ({ body }, response) => {
@@ -69,7 +76,7 @@ export const createOrdersController = ({
       response
         .status(created ? 201 : 200)
         .location(`/api/v1/orders/${order.id}`)
-        .json(mapOrderToDto(order));
+        .json(toDto(order));
     },
   );
 
@@ -78,7 +85,7 @@ export const createOrdersController = ({
     async ({ params }, response) => {
       const order = await ordersService.getOrder(params.orderId);
 
-      response.status(200).json(mapOrderToDto(order));
+      response.status(200).json(toDto(order));
     },
   );
 
@@ -91,7 +98,20 @@ export const createOrdersController = ({
       response
         .status(202)
         .location(`/api/v1/orders/${order.id}`)
-        .json(mapOrderToDto(order));
+        .json(toDto(order));
+    },
+  );
+
+  // 202: the refund is under way. The order's page follows it.
+  const requestRefund = validatedHandler(
+    { params: orderParamsSchema },
+    async ({ params }, response) => {
+      const order = await ordersService.requestRefund(params.orderId);
+
+      response
+        .status(202)
+        .location(`/api/v1/orders/${order.id}`)
+        .json(toDto(order));
     },
   );
 
@@ -104,5 +124,13 @@ export const createOrdersController = ({
     },
   );
 
-  return { findCustomer, quote, place, getOrder, retryPayment, listOrders };
+  return {
+    findCustomer,
+    quote,
+    place,
+    getOrder,
+    retryPayment,
+    requestRefund,
+    listOrders,
+  };
 };

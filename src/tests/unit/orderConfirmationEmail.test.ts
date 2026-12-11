@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { renderOrderConfirmation } from "../../features/emails/orderConfirmationEmail.js";
+import { renderRefundConfirmation } from "../../features/emails/refundConfirmationEmail.js";
 import type { Order } from "../../features/orders/orders.types.js";
 
 const ORDER: Order = {
@@ -45,6 +46,7 @@ const ORDER: Order = {
   createdAt: new Date("2026-12-10T15:30:00Z"),
   payments: [],
   confirmationEmail: { status: "sending", sentAt: null },
+  refundEmail: null,
 };
 
 describe("order confirmation email", () => {
@@ -100,5 +102,54 @@ describe("order confirmation email", () => {
     });
 
     expect(text).not.toContain("Discount");
+  });
+});
+
+describe("refund confirmation email", () => {
+  const REFUNDED: Order = {
+    ...ORDER,
+    paymentStatus: "refunded",
+    payments: [
+      {
+        id: "8f1d4c1e-0c2a-4c4b-9d1f-3b9a6f0b1a01",
+        orderId: ORDER.id,
+        kind: "charge",
+        status: "succeeded",
+        amountMinor: 60370,
+        failureReason: null,
+        createdAt: new Date("2026-12-10T15:30:00Z"),
+        completedAt: new Date("2026-12-10T15:30:03Z"),
+      },
+      {
+        id: "8f1d4c1e-0c2a-4c4b-9d1f-3b9a6f0b1a02",
+        orderId: ORDER.id,
+        kind: "refund",
+        status: "succeeded",
+        amountMinor: 60370,
+        failureReason: null,
+        createdAt: new Date("2026-12-11T09:00:00Z"),
+        completedAt: new Date("2026-12-11T09:00:04Z"),
+      },
+    ],
+  };
+
+  it("says how much went back for which order, and when", () => {
+    const { subject, text } = renderRefundConfirmation(REFUNDED);
+
+    expect(subject).toBe("Order #2C804B87 refunded");
+    expect(text).toBe(
+      [
+        "Hello,",
+        "",
+        "We have refunded £603.70 for your order #2C804B87. Depending on your bank, it may take 5 to 10 working days to reach your account.",
+        "",
+        "Order #2C804B87",
+        "Placed: 10 December 2026 at 15:30 UTC",
+        "Refunded: 11 December 2026 at 09:00 UTC",
+        "Amount refunded: £603.70",
+        "",
+        "Thank you for shopping with us.",
+      ].join("\n"),
+    );
   });
 });
