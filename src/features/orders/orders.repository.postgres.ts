@@ -415,6 +415,25 @@ const createStore = (db: Queryable): OrdersStore => ({
       : null;
   },
 
+  findSucceededCharge: async (orderId) => {
+    const result = await db.query<{
+      amount_minor: number;
+      completed_at: Date;
+    }>(
+      `
+        SELECT amount_minor, completed_at
+        FROM payment_attempts
+        WHERE order_id = $1 AND kind = 'charge' AND status = 'succeeded'
+      `,
+      [orderId],
+    );
+    const row = result.rows[0];
+
+    return row
+      ? { amountMinor: row.amount_minor, completedAt: row.completed_at }
+      : null;
+  },
+
   setPaymentStatus: async (orderId, paymentStatus) => {
     await db.query(
       `

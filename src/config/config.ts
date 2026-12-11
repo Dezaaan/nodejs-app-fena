@@ -20,6 +20,10 @@ export type AppConfig = {
   storage: {
     directory: string;
   };
+  orders: {
+    // How long after paying a customer may ask for a refund.
+    refundWindowMs: number;
+  };
   payments: {
     workerConcurrency: number;
     failureRate: number;
@@ -70,6 +74,9 @@ export const createConfig = (env: Env): AppConfig => ({
   },
   storage: {
     directory: env.STORAGE_DIR,
+  },
+  orders: {
+    refundWindowMs: Math.round(env.REFUND_WINDOW_DAYS * 24 * 60 * 60 * 1000),
   },
   payments: {
     workerConcurrency: env.PAYMENTS_WORKER_CONCURRENCY,

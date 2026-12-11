@@ -102,3 +102,42 @@ export const paymentInProgress = () =>
     code: "PAYMENT_IN_PROGRESS",
     message: "A payment for this order is already in progress",
   });
+
+// Why an order can't be refunded.
+
+export const orderNotPaid = () =>
+  new AppError({
+    statusCode: 409,
+    code: "ORDER_NOT_PAID",
+    message: "This order hasn't been paid, so there is nothing to refund",
+  });
+
+// Paid without a charge: a coupon took off the whole price.
+export const nothingToRefund = () =>
+  new AppError({
+    statusCode: 409,
+    code: "NOTHING_TO_REFUND",
+    message: "Nothing was charged for this order",
+  });
+
+export const refundInProgress = () =>
+  new AppError({
+    statusCode: 409,
+    code: "REFUND_IN_PROGRESS",
+    message: "A refund for this order is already in progress",
+  });
+
+export const orderAlreadyRefunded = () =>
+  new AppError({
+    statusCode: 409,
+    code: "ORDER_ALREADY_REFUNDED",
+    message: "This order has already been refunded",
+  });
+
+export const refundWindowClosed = (refundableUntil: Date) =>
+  new AppError({
+    statusCode: 409,
+    code: "REFUND_WINDOW_CLOSED",
+    message: "The time to ask for a refund of this order is over",
+    details: { refundableUntil: refundableUntil.toISOString() },
+  });

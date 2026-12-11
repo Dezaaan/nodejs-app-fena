@@ -73,6 +73,9 @@ export type OrderResponseDto = OrderQuoteResponseDto & {
   payments: PaymentAttemptDto[];
   // Null until the order is paid.
   confirmationEmail: ConfirmationEmailDto | null;
+  // Until when the customer may ask for a refund; null when it can't be
+  // refunded (not paid, nothing charged, or refunded already).
+  refundableUntil: string | null;
 };
 
 export const mapPricedOrderToDto = (
@@ -118,7 +121,21 @@ const mapPaymentAttemptToDto = (
   completedAt: attempt.completedAt?.toISOString() ?? null,
 });
 
-export const mapOrderToDto = (order: Order): OrderResponseDto => ({
+// The refund window opens when the charge went through.
+const refundableUntil = (order: Order, refundWindowMs: number) => {
+  const charge = order.payments.find(
+    (attempt) => attempt.kind === "charge" && attempt.status === "succeeded",
+  );
+
+  return order.paymentStatus === "paid" && charge?.completedAt
+    ? new Date(charge.completedAt.getTime() + refundWindowMs).toISOString()
+    : null;
+};
+
+export const mapOrderToDto = (
+  order: Order,
+  refundWindowMs: number,
+): OrderResponseDto => ({
   id: order.id,
   status: order.status,
   paymentStatus: order.paymentStatus,
@@ -130,6 +147,7 @@ export const mapOrderToDto = (order: Order): OrderResponseDto => ({
     status: order.confirmationEmail.status,
     sentAt: order.confirmationEmail.sentAt?.toISOString() ?? null,
   },
+  refundableUntil: refundableUntil(order, refundWindowMs),
 });
 
 // Whether a coupon is expired or used isn't sent: choosing one gets the

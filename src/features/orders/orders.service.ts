@@ -6,10 +6,15 @@ import type { PaymentsProducer } from "../payments/payments.producer.js";
 import type { PaymentAttempt } from "../payments/payments.types.js";
 import {
   customerNotFound,
+  nothingToRefund,
   orderAlreadyPaid,
+  orderAlreadyRefunded,
   orderExpired,
   orderNotFound,
+  orderNotPaid,
   paymentInProgress,
+  refundInProgress,
+  refundWindowClosed,
 } from "./orders.errors.js";
 import { priceOrder } from "./orders.pricing.js";
 import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
@@ -66,6 +71,11 @@ export type OrdersService = {
   // order, its payment processing again.
   retryPayment(orderId: string): Promise<Order>;
 
+  // Asks to give back the whole charge of a paid order, within the refund
+  // window after its payment. Answers with the order, its payment
+  // refund_pending until the provider has refunded it.
+  requestRefund(orderId: string): Promise<Order>;
+
   // Every customer's orders, newest first, one page at a time.
   listOrders(query: OrdersListQuery): Promise<OrdersPage>;
 };
@@ -75,8 +85,26 @@ type Dependencies = {
   paymentsProducer: PaymentsProducer;
   emailsProducer: EmailsProducer;
   logger: Logger;
+  // How long after paying a customer may ask for a refund.
+  refundWindowMs: number;
   now?: () => Date;
 };
+
+// A refund of the whole charge, for the payments worker to carry out.
+const newRefund = (
+  orderId: string,
+  amountMinor: number,
+  createdAt: Date,
+): PaymentAttempt => ({
+  id: randomUUID(),
+  orderId,
+  kind: "refund",
+  status: "requested",
+  amountMinor,
+  failureReason: null,
+  createdAt,
+  completedAt: null,
+});
 
 // A charge of the order's total, for the payments worker to carry out.
 const newCharge = (
@@ -99,6 +127,7 @@ export const createOrdersService = ({
   paymentsProducer,
   emailsProducer,
   logger,
+  refundWindowMs,
   now = () => new Date(),
 }: Dependencies): OrdersService => {
   // Reads what pricing needs; with `lock`, the products and the coupon stay
@@ -279,6 +308,48 @@ export const createOrdersService = ({
     return getOrder(orderId);
   };
 
+  const requestRefund = async (orderId: string): Promise<Order> => {
+    // The order is locked, so two requests at once refund once; the second
+    // waits, then finds the first one's refund in progress.
+    const attempt = await ordersRepository.transaction(async (store) => {
+      const order = await store.findOrderPaymentState(orderId, { lock: true });
+
+      if (!order) throw orderNotFound();
+      if (order.paymentStatus === "refund_pending") throw refundInProgress();
+      if (order.paymentStatus === "refunded") throw orderAlreadyRefunded();
+      if (order.paymentStatus !== "paid") throw orderNotPaid();
+
+      const charge = await store.findSucceededCharge(order.id);
+
+      if (!charge) throw nothingToRefund();
+
+      const refundableUntil = new Date(
+        charge.completedAt.getTime() + refundWindowMs,
+      );
+
+      if (now() > refundableUntil) throw refundWindowClosed(refundableUntil);
+
+      const refund = newRefund(order.id, charge.amountMinor, now());
+
+      await store.insertPaymentAttempt(refund);
+      await store.setPaymentStatus(order.id, "refund_pending");
+
+      return refund;
+    });
+
+    logger.info("Refund requested", {
+      orderId,
+      attemptId: attempt.id,
+      amountMinor: attempt.amountMinor,
+    });
+
+    // Only once committed; if the queue can't be reached, the outbox relay
+    // queues it later.
+    await paymentsProducer.send(attempt.id);
+
+    return getOrder(orderId);
+  };
+
   const findCustomer = async (email: string): Promise<CustomerWithCoupons> => {
     const customer = await ordersRepository.findCustomerByEmail(email);
 
@@ -299,6 +370,7 @@ export const createOrdersService = ({
     place,
     getOrder,
     retryPayment,
+    requestRefund,
     listOrders: (query) => ordersRepository.listOrders(query),
   };
 };

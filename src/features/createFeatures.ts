@@ -41,6 +41,7 @@ export const createFeatures = (
     logger: infrastructure.logger,
     paymentsProducer: payments.producer,
     emailsProducer: emails.producer,
+    config: config.orders,
   });
 
   return {
