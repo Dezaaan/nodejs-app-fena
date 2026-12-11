@@ -41,7 +41,7 @@ export const createRoutes = (container: AppContainer): Router => {
   );
 
   router.use(
-    "/orders/:orderId/confirmation-email",
+    "/orders/:orderId",
     createEmailsRoutes({ emailsController: emails.controller }),
   );
 

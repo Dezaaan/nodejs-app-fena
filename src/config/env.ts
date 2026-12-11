@@ -39,6 +39,9 @@ const envSchema = z.object({
   // a file another one wrote.
   STORAGE_DIR: z.string().min(1).default("storage/files"),
 
+  // How long after paying a customer may ask for a refund.
+  REFUND_WINDOW_DAYS: z.coerce.number().positive().default(14),
+
   // Payments one payments worker process carries out at the same time. A
   // payment mostly waits for the provider, so a process can run many.
   PAYMENTS_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(10),

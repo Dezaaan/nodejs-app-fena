@@ -13,7 +13,7 @@ const COUNTRY_NAMES: Record<Country, string> = {
 export const orderNumber = (orderId: string) =>
   `#${orderId.slice(-8).toUpperCase()}`;
 
-const money = (amountMinor: number, currency: Currency) =>
+export const money = (amountMinor: number, currency: Currency) =>
   new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(
     amountMinor / 100,
   );
@@ -22,7 +22,7 @@ const money = (amountMinor: number, currency: Currency) =>
 const percentage = (basisPoints: number) => `${basisPoints / 100}%`;
 
 // Times are given in UTC: the email doesn't know the customer's time zone.
-const dateTime = (date: Date) =>
+export const dateTime = (date: Date) =>
   `${new Intl.DateTimeFormat("en-GB", {
     dateStyle: "long",
     timeStyle: "short",

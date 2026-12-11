@@ -29,22 +29,25 @@ To browse the database, open http://localhost:8080. Log in as `postgres` / `post
 
 ## API
 
-| Method | Path                          | Description                                       |
-| ------ | ----------------------------- | ------------------------------------------------- |
-| `GET`  | `/health`                     | The process is running                            |
-| `GET`  | `/ready`                      | The database is reachable (and whether Redis is)  |
-| `POST` | `/api/v1/auth/register`       | Create an account and start a session             |
-| `POST` | `/api/v1/auth/login`          | Start a session                                   |
-| `POST` | `/api/v1/auth/refresh`        | Get a new access token                            |
-| `POST` | `/api/v1/auth/logout`         | End the current session                           |
-| `GET`  | `/api/v1/auth/me`             | Get the logged-in user                            |
-| `GET`  | `/api/v1/products`            | A page of the catalogue                           |
-| `POST` | `/api/v1/orders/customer`     | Find the customer by email, with their coupons    |
-| `POST` | `/api/v1/orders/quote`        | Price an order for review, without placing it     |
-| `POST` | `/api/v1/orders`              | Place an order and ask for its payment            |
-| `GET`  | `/api/v1/orders`              | A page of every customer's orders                 |
-| `GET`  | `/api/v1/orders/:id`          | Get an order, with its payment attempts           |
-| `POST` | `/api/v1/orders/:id/payments` | Pay again for an order whose payment was declined |
+| Method | Path                                    | Description                                       |
+| ------ | --------------------------------------- | ------------------------------------------------- |
+| `GET`  | `/health`                               | The process is running                            |
+| `GET`  | `/ready`                                | The database is reachable (and whether Redis is)  |
+| `POST` | `/api/v1/auth/register`                 | Create an account and start a session             |
+| `POST` | `/api/v1/auth/login`                    | Start a session                                   |
+| `POST` | `/api/v1/auth/refresh`                  | Get a new access token                            |
+| `POST` | `/api/v1/auth/logout`                   | End the current session                           |
+| `GET`  | `/api/v1/auth/me`                       | Get the logged-in user                            |
+| `GET`  | `/api/v1/products`                      | A page of the catalogue                           |
+| `POST` | `/api/v1/orders/customer`               | Find the customer by email, with their coupons    |
+| `POST` | `/api/v1/orders/quote`                  | Price an order for review, without placing it     |
+| `POST` | `/api/v1/orders`                        | Place an order and ask for its payment            |
+| `GET`  | `/api/v1/orders`                        | A page of every customer's orders                 |
+| `GET`  | `/api/v1/orders/:id`                    | Get an order, with its payment attempts           |
+| `POST` | `/api/v1/orders/:id/payments`           | Pay again for an order whose payment was declined |
+| `POST` | `/api/v1/orders/:id/refunds`            | Ask for a refund of a paid order                  |
+| `GET`  | `/api/v1/orders/:id/confirmation-email` | The order's confirmation email, as sent           |
+| `GET`  | `/api/v1/orders/:id/refund-email`       | The order's refund email, as sent                 |
 
 Errors are returned as JSON:
 
@@ -143,15 +146,17 @@ The requirements leave these open; each is a choice to confirm with the product 
 - **Coupons**: one per order, as the brief asks for "an eligible discount coupon". Allowing several would need rules the brief doesn't give: whether percentages add up or apply one after another, which coupons combine, and a cap on the total discount. A coupon belongs to one customer, and a code only another customer holds answers `COUPON_NOT_FOUND`, so codes can't be discovered. Codes match regardless of case. A category coupon discounts only that category and is refused when the order has none of it. A coupon can be used once.
 - **Stock is taken when the order is placed**, not when it is paid, so nobody can pay for an item that has run out. Products that may be sold out of stock go below 0.
 - **Limits**: at most 99 of one product and 100 different products per order. Each product appears once; the quantity says how many.
-- **Customer order counts**: a customer's `completedOrdersCount` goes up by one when an order of theirs is paid, in the same transaction. The counts came from the existing system, so they are kept as stored numbers rather than counted from the orders table.
+- **Customer order counts**: a customer's `completedOrdersCount` goes up by one when an order of theirs is paid, and down by one when it is refunded, in the same transaction. The counts came from the existing system, so they are kept as stored numbers rather than counted from the orders table.
 - **The confirmation email** goes to the customer's email as it is when the email is sent. It lists what the order's page shows: the items, the discount, VAT and the total paid. Times are in UTC, since the customer's time zone isn't known.
+- **Refunds**: the customer asks for one from the order's page, without logging in, like placing the order. It is for the whole order, once, within 14 days of payment (`REFUND_WINDOW_DAYS`). The stock isn't given back: the goods may have been sent, and would come back through a returns process this project doesn't have. The coupon stays used.
 - **Prices are copied into the order**, with names and the VAT rate, so it reads the same after the catalogue changes. The customer's email and the coupon's terms are not copied: they are read from the customer and the coupon, which orders can't change (coupons are never edited). The order's coupon must be one its customer holds.
 
 ### Known limitations
 
 - Placing an order doesn't need a login, so anyone can check whether an email belongs to a customer. Only the API-wide rate limit slows this down; a real deployment needs customer authentication or a verification email.
 - Anyone with an order's id can read it. The id is a random UUID.
-- Not built yet: expiring unpaid orders (giving back their stock and coupon), the outbox relay and the redrive jobs, and refunds. Until they are, a payment that couldn't be queued, or went to the dead-letter queue, stays `processing`, and an email in the same case stays `pending` or `dead`.
+- Not built yet: expiring unpaid orders (giving back their stock and coupon), the outbox relay and the redrive jobs. Until they are, a payment or refund that couldn't be queued, or went to the dead-letter queue, stays `processing` or `refund_pending`, and an email in the same case stays `pending` or `dead`.
+- Without the expiry and redrive jobs, an order is never marked `abandoned` and a dead payment is never sent again, so the automatic refund of a charge that arrives after its order expired (see [Refunds](#refunds)) never happens outside the tests.
 - An email is sent at least once. If a worker stops after the email server took the email but before it is marked `sent`, the email is sent again. The simulated server keeps one copy per email id; a real one would need to drop repeats of the same `Message-ID`.
 
 ## Payments
@@ -181,9 +186,34 @@ An order a coupon makes free (total 0) is paid as soon as it is placed, with not
 
 - Every step happens once, whatever runs twice. The job id is the attempt's id, so the same attempt is queued once. The provider charges once per idempotency key. The worker records an answer only for an attempt still `processing`, and changes only an order still waiting for that payment. A worker that dies mid-job is replaced, and the job runs again safely.
 - A provider that gives no answer (down, timed out) is asked again with the same key, 5 tries over about 30 seconds. Then the attempt is marked `dead`, with the last error, and the job goes to the `payments-dead-letter` queue. The order's payment stays `processing`: the provider may have charged. The redrive job sends it again once the provider is back.
-- A charge that arrives after the order expired leaves the order `abandoned`; that charge is to be refunded.
+- A charge that arrives after the order expired leaves the order `abandoned`, and the money is given back (see [Refunds](#refunds)).
 
 The provider is simulated ([src/features/payments/simulatedPaymentProvider.ts](src/features/payments/simulatedPaymentProvider.ts)), behind the `PaymentProvider` type a real one would implement. It answers after 3 to 5 seconds, slow enough for the order's page to show the payment under way, and declines 30% of charges (`PAYMENT_FAILURE_RATE`), with a reason such as "Insufficient funds". The answer is worked out from the idempotency key, so asking again with the same key gives the same answer from any worker.
+
+## Refunds
+
+A customer can ask for their money back from the order's page, within 14 days of payment. `GET /orders/:id` has `refundableUntil` while a refund can be asked for, and `null` otherwise, so the page knows whether to offer it.
+
+1. `POST /orders/:id/refunds` locks the order, saves a **refund attempt** (a row in `payment_attempts`, `kind: "refund"`, for the amount charged) and sets the payment to `refund_pending`, in one transaction. The order stays `completed`.
+2. Once committed, the API adds the attempt to the `payments` queue and answers `202` with the order, the same way as a charge.
+3. The payments worker asks the provider to refund the charge, with the refund attempt's id as the idempotency key.
+4. In one transaction, the attempt is `succeeded`, the payment `refunded`, the customer's completed orders count goes down by one, and a refund confirmation email is saved, then sent like the order confirmation (see [Emails](#emails)).
+
+It answers `409` when the order can't be refunded:
+
+| Code                     | When                                                        |
+| ------------------------ | ----------------------------------------------------------- |
+| `ORDER_NOT_PAID`         | The order hasn't been paid                                  |
+| `NOTHING_TO_REFUND`      | The order was free (a coupon made its total 0)              |
+| `REFUND_IN_PROGRESS`     | A refund was asked for and is waiting for the provider      |
+| `ORDER_ALREADY_REFUNDED` | The order has been refunded                                 |
+| `REFUND_WINDOW_CLOSED`   | More than 14 days since payment (`details.refundableUntil`) |
+
+A provider that gives no answer is asked again like a charge, and a refund that fails every try goes to the `payments-dead-letter` queue, with the order still `refund_pending`.
+
+**A charge that arrives too late** is refunded by itself. When the provider was down, a charge may go through only after the order's 10 minutes were up and the order was `abandoned`. The worker then saves the charge with a refund attempt in one transaction, sets the payment to `refund_pending` and queues the refund. The order stays `abandoned`, and its customer's completed orders count doesn't change.
+
+The simulated provider always accepts a refund, after the same 3 to 5 seconds as a charge.
 
 ## Emails
 
@@ -195,9 +225,9 @@ Once an order is paid, the customer gets a confirmation email with the order's d
 
 The email server failing is temporary, so the job tries again, 5 times over about a minute, keeping the last error on the row. Then the email is marked `dead` and its job goes to the `emails-dead-letter` queue, for the redrive job to send again once the server is back. Only the email's row changes: the order stays paid.
 
-`GET /orders/:id` has `confirmationEmail`: its `status` (`pending`, `sending`, `sent` or `dead`) and `sentAt`, or `null` before the order is paid, so the order's page can show when it has gone out.
+`GET /orders/:id` has `confirmationEmail`: its `status` (`pending`, `sending`, `sent` or `dead`) and `sentAt`, or `null` before the order is paid, so the order's page can show when it has gone out. A refunded order also has `refundEmail`, sent the same way once the refund is done.
 
-`GET /orders/:id/confirmation-email` answers with the email as the customer received it (`from`, `to`, `subject`, `sentAt` and its `text`), so the order's page can open it. It is read back from the simulated server's file, so it shows exactly what was sent; with a real email service, which keeps no copy for the app, this endpoint would go. It answers `404` `EMAIL_NOT_SENT` until the email is sent, and `ORDER_NOT_FOUND` for an unknown order.
+`GET /orders/:id/confirmation-email` answers with the email as the customer received it (`from`, `to`, `subject`, `sentAt` and its `text`), so the order's page can open it. It is read back from the simulated server's file, so it shows exactly what was sent; with a real email service, which keeps no copy for the app, this endpoint would go. `GET /orders/:id/refund-email` does the same for the refund email. Both answer `404` `EMAIL_NOT_SENT` until the email is sent, and `ORDER_NOT_FOUND` for an unknown order.
 
 The email server is simulated ([src/features/emails/simulatedEmailSender.ts](src/features/emails/simulatedEmailSender.ts)), behind the `EmailSender` type a real one would implement. It takes 5 seconds a try, slow enough for the order's page to show the email on its way, and fails 30% of tries at random (`EMAIL_FAILURE_RATE`), so retries can be seen in the logs. Instead of delivering, it writes each email to `STORAGE_DIR` as `email-<id>.eml`, which any email client opens. The sender is `EMAIL_FROM` (default `orders@example.com`).
 
@@ -232,6 +262,7 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `EMAIL_MIN_LATENCY_MS`          | No       | `5000`          | Shortest time a try of the simulated email server takes                      |
 | `EMAIL_MAX_LATENCY_MS`          | No       | `5000`          | Longest time a try of the simulated email server takes                       |
 | `EMAIL_FROM`                    | No       | see Emails      | Sender of the emails customers get                                           |
+| `REFUND_WINDOW_DAYS`            | No       | `14`            | Days after payment a customer can ask for a refund                           |
 | `CLIENT_ORIGIN`                 | Yes      |                 | Frontend origin, allowed by CORS and the auth routes                         |
 | `JWT_SECRET`                    | Yes      |                 | Access token signing key, at least 32 characters                             |
 | `ACCESS_TOKEN_TTL_SECONDS`      | No       | `900`           | Access token lifetime                                                        |

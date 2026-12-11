@@ -56,6 +56,12 @@ export type OrdersStore = {
     options?: ReadOptions,
   ): Promise<OrderPaymentState | null>;
 
+  // The charge that paid the order, if it was charged: what a refund gives
+  // back.
+  findSucceededCharge(
+    orderId: string,
+  ): Promise<{ amountMinor: number; completedAt: Date } | null>;
+
   setPaymentStatus(
     orderId: string,
     paymentStatus: PaymentStatus,

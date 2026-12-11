@@ -41,6 +41,7 @@ export const createPaymentsFeature = ({
   emailsProducer,
 }: Dependencies): PaymentsFeature => {
   const queue = createPaymentsQueue({ url: queueUrl, logger });
+  const producer = createPaymentsProducer({ queue, logger });
 
   const startConsumer = (): JobWorker => {
     const deadLetterQueue = createPaymentsDeadLetterQueue({
@@ -60,6 +61,7 @@ export const createPaymentsFeature = ({
           maxLatencyMs: config.maxLatencyMs,
         }),
         emailsProducer,
+        paymentsProducer: producer,
         logger,
       }),
       deadLetterQueue,
@@ -75,7 +77,7 @@ export const createPaymentsFeature = ({
   };
 
   return {
-    producer: createPaymentsProducer({ queue, logger }),
+    producer,
     startConsumer,
     close: () => queue.close(),
   };

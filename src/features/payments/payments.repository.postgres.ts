@@ -6,7 +6,10 @@ import type {
 } from "../../infrastructure/database/database.types.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
 import { insertEmail } from "../emails/emails.repository.postgres.js";
-import { countCompletedOrder } from "../orders/customerOrderCounts.postgres.js";
+import {
+  countCompletedOrder,
+  uncountRefundedOrder,
+} from "../orders/customerOrderCounts.postgres.js";
 import type { Currency } from "../orders/orders.types.js";
 import type { PaymentsRepository } from "./payments.repository.js";
 import type {
@@ -86,6 +89,7 @@ type ClaimedAttemptRow = {
   kind: PaymentAttemptKind;
   amount_minor: number;
   currency: Currency;
+  charge_reference: string | null;
 };
 
 type Dependencies = {
@@ -106,7 +110,13 @@ export const createPostgresPaymentsRepository = ({
           AND orders.id = attempt.order_id
           AND attempt.status IN ('requested', 'processing')
         RETURNING attempt.id, attempt.order_id, attempt.kind,
-          attempt.amount_minor, orders.currency
+          attempt.amount_minor, orders.currency,
+          CASE WHEN attempt.kind = 'refund' THEN (
+            SELECT charge.provider_reference
+            FROM payment_attempts AS charge
+            WHERE charge.order_id = attempt.order_id
+              AND charge.kind = 'charge' AND charge.status = 'succeeded'
+          ) END AS charge_reference
       `,
       [attemptId],
     );
@@ -119,6 +129,7 @@ export const createPostgresPaymentsRepository = ({
           kind: row.kind,
           amountMinor: row.amount_minor,
           currency: row.currency,
+          chargeReference: row.charge_reference,
         }
       : null;
   },
@@ -147,13 +158,16 @@ export const createPostgresPaymentsRepository = ({
     withTransaction(database, async (client) => {
       const succeeded = result.outcome === "succeeded";
 
-      const attempt = await client.query<{ order_id: string }>(
+      const attempt = await client.query<{
+        order_id: string;
+        amount_minor: number;
+      }>(
         `
           UPDATE payment_attempts
           SET status = $2, provider_reference = $3, failure_reason = $4,
             completed_at = current_timestamp, updated_at = current_timestamp
           WHERE id = $1 AND status = 'processing'
-          RETURNING order_id
+          RETURNING order_id, amount_minor
         `,
         [
           attemptId,
@@ -165,7 +179,12 @@ export const createPostgresPaymentsRepository = ({
       const orderId = attempt.rows[0]?.order_id;
 
       if (!orderId) {
-        return { answered: false, orderUpdated: false, emailId: null };
+        return {
+          answered: false,
+          orderUpdated: false,
+          emailId: null,
+          refundId: null,
+        };
       }
 
       // Only an order still waiting for this payment changes.
@@ -185,8 +204,48 @@ export const createPostgresPaymentsRepository = ({
 
       const orderUpdated = order.rowCount === 1;
 
-      if (!succeeded || !orderUpdated) {
-        return { answered: true, orderUpdated, emailId: null };
+      if (!succeeded) {
+        return { answered: true, orderUpdated, emailId: null, refundId: null };
+      }
+
+      if (!orderUpdated) {
+        // The money was taken for an order that expired meanwhile (the
+        // provider was down, and the charge was sent again later): it is
+        // given back. The order stays abandoned.
+        const expired = await client.query(
+          `
+            UPDATE orders
+            SET payment_status = 'refund_pending',
+              updated_at = current_timestamp
+            WHERE id = $1 AND status = 'abandoned'
+              AND payment_status = 'expired'
+          `,
+          [orderId],
+        );
+
+        if (expired.rowCount !== 1) {
+          return {
+            answered: true,
+            orderUpdated: false,
+            emailId: null,
+            refundId: null,
+          };
+        }
+
+        const refundId = randomUUID();
+
+        await insertPaymentAttempt(client, {
+          id: refundId,
+          orderId,
+          kind: "refund",
+          status: "requested",
+          amountMinor: attempt.rows[0]!.amount_minor,
+          failureReason: null,
+          createdAt: new Date(),
+          completedAt: null,
+        });
+
+        return { answered: true, orderUpdated: false, emailId: null, refundId };
       }
 
       await countCompletedOrder(client, orderId);
@@ -199,7 +258,53 @@ export const createPostgresPaymentsRepository = ({
         type: "order_confirmation",
       });
 
-      return { answered: true, orderUpdated, emailId };
+      return { answered: true, orderUpdated, emailId, refundId: null };
+    }),
+
+  completeRefund: (attemptId, result) =>
+    withTransaction(database, async (client) => {
+      const attempt = await client.query<{ order_id: string }>(
+        `
+          UPDATE payment_attempts
+          SET status = 'succeeded', provider_reference = $2,
+            completed_at = current_timestamp, updated_at = current_timestamp
+          WHERE id = $1 AND status = 'processing'
+          RETURNING order_id
+        `,
+        [attemptId, result.reference],
+      );
+      const orderId = attempt.rows[0]?.order_id;
+
+      if (!orderId) {
+        return { answered: false, orderUpdated: false, emailId: null };
+      }
+
+      // The order keeps its status: it was completed (or abandoned, for a
+      // charge that came too late), then refunded.
+      const order = await client.query(
+        `
+          UPDATE orders
+          SET payment_status = 'refunded', updated_at = current_timestamp
+          WHERE id = $1 AND payment_status = 'refund_pending'
+        `,
+        [orderId],
+      );
+
+      if (order.rowCount !== 1) {
+        return { answered: true, orderUpdated: false, emailId: null };
+      }
+
+      await uncountRefundedOrder(client, orderId);
+
+      const emailId = randomUUID();
+
+      await insertEmail(client, {
+        id: emailId,
+        orderId,
+        type: "refund_confirmation",
+      });
+
+      return { answered: true, orderUpdated: true, emailId };
     }),
 
   markDead: async (attemptId, error) => {

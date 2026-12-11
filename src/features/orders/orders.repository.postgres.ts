@@ -5,7 +5,7 @@ import type {
 import { toContainsPattern } from "../../infrastructure/database/toContainsPattern.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
 import {
-  findConfirmationEmail,
+  findOrderEmail,
   insertEmail,
 } from "../emails/emails.repository.postgres.js";
 import {
@@ -176,6 +176,7 @@ const mapOrderRow = (
   items: OrderItemRow[],
   payments: PaymentAttempt[],
   confirmationEmail: ConfirmationEmail | null,
+  refundEmail: ConfirmationEmail | null,
 ): Order => ({
   id: row.id,
   customerId: row.customer_id,
@@ -204,6 +205,7 @@ const mapOrderRow = (
   createdAt: row.created_at,
   payments,
   confirmationEmail,
+  refundEmail,
 });
 
 const createStore = (db: Queryable): OrdersStore => ({
@@ -415,6 +417,25 @@ const createStore = (db: Queryable): OrdersStore => ({
       : null;
   },
 
+  findSucceededCharge: async (orderId) => {
+    const result = await db.query<{
+      amount_minor: number;
+      completed_at: Date;
+    }>(
+      `
+        SELECT amount_minor, completed_at
+        FROM payment_attempts
+        WHERE order_id = $1 AND kind = 'charge' AND status = 'succeeded'
+      `,
+      [orderId],
+    );
+    const row = result.rows[0];
+
+    return row
+      ? { amountMinor: row.amount_minor, completedAt: row.completed_at }
+      : null;
+  },
+
   setPaymentStatus: async (orderId, paymentStatus) => {
     await db.query(
       `
@@ -427,7 +448,7 @@ const createStore = (db: Queryable): OrdersStore => ({
   },
 
   findOrderById: async (orderId) => {
-    const [orderResult, itemsResult, payments, confirmationEmail] =
+    const [orderResult, itemsResult, payments, confirmationEmail, refundEmail] =
       await Promise.all([
         db.query<OrderRow>(
           `
@@ -460,12 +481,19 @@ const createStore = (db: Queryable): OrdersStore => ({
           [orderId],
         ),
         findPaymentAttempts(db, orderId),
-        findConfirmationEmail(db, orderId),
+        findOrderEmail(db, orderId, "order_confirmation"),
+        findOrderEmail(db, orderId, "refund_confirmation"),
       ]);
     const row = orderResult.rows[0];
 
     return row
-      ? mapOrderRow(row, itemsResult.rows, payments, confirmationEmail)
+      ? mapOrderRow(
+          row,
+          itemsResult.rows,
+          payments,
+          confirmationEmail,
+          refundEmail,
+        )
       : null;
   },
 

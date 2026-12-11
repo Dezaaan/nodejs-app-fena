@@ -1,5 +1,5 @@
 import type { Currency } from "../orders/orders.types.js";
-import type { ChargeResult } from "./paymentProvider.js";
+import type { ChargeResult, RefundResult } from "./paymentProvider.js";
 import type {
   PaymentAttemptKind,
   PaymentAttemptStatus,
@@ -12,6 +12,9 @@ export type ClaimedAttempt = {
   kind: PaymentAttemptKind;
   amountMinor: number;
   currency: Currency;
+  // For a refund: the provider's reference of the order's charge, which it
+  // gives back. Null for a charge.
+  chargeReference: string | null;
 };
 
 export type PaymentsRepository = {
@@ -32,9 +35,27 @@ export type PaymentsRepository = {
   // false when the attempt already had its answer (its job ran twice);
   // `orderUpdated` is false when the order no longer waits for this
   // payment. `emailId` is the confirmation to send, when the order was paid.
+  // A charge that went through for an order that had expired is given
+  // back: `refundId` is the refund attempt saved for it, to queue.
   completeCharge(
     attemptId: string,
     result: ChargeResult,
+  ): Promise<{
+    answered: boolean;
+    orderUpdated: boolean;
+    emailId: string | null;
+    refundId: string | null;
+  }>;
+
+  // Records that the provider refunded, and marks the order's payment
+  // refunded (taking a completed order off its customer's completed
+  // orders), in one transaction. `answered` is false when the attempt
+  // already had its answer (its job ran twice); `orderUpdated` is false
+  // when the order wasn't waiting for this refund. `emailId` is the refund
+  // confirmation to send, saved in the same transaction.
+  completeRefund(
+    attemptId: string,
+    result: RefundResult,
   ): Promise<{
     answered: boolean;
     orderUpdated: boolean;

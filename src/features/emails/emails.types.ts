@@ -1,5 +1,8 @@
 // How they change: see the create-email-notifications migration.
-export const EMAIL_TYPES = ["order_confirmation"] as const;
+export const EMAIL_TYPES = [
+  "order_confirmation",
+  "refund_confirmation",
+] as const;
 
 export type EmailType = (typeof EMAIL_TYPES)[number];
 

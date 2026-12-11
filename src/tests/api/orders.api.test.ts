@@ -910,4 +910,220 @@ describe("Orders API", () => {
       expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
     });
   });
+
+  describe("POST /orders/:orderId/refunds", () => {
+    const refund = (orderId: string) =>
+      request(app).post(`/api/v1/orders/${orderId}/refunds`);
+
+    // Places an order and has it paid `paidAgo` ago, as the worker would.
+    const placePaid = async (paidAgo = "1 hour"): Promise<string> => {
+      const placed = await place(body());
+      const orderId = placed.body.id as string;
+      await database.query(
+        `UPDATE payment_attempts
+         SET status = 'succeeded', provider_reference = 'ch_123',
+           completed_at = now() - $2::interval
+         WHERE order_id = $1`,
+        [orderId, paidAgo],
+      );
+      await database.query(
+        `UPDATE orders SET status = 'completed', payment_status = 'paid'
+         WHERE id = $1`,
+        [orderId],
+      );
+      await paymentsQueue.obliterate({ force: true });
+      return orderId;
+    };
+
+    it("asks for the whole charge back, and queues the refund", async () => {
+      const orderId = await placePaid();
+
+      const response = await refund(orderId);
+
+      expect(response.status).toBe(202);
+      expect(response.headers.location).toBe(`/api/v1/orders/${orderId}`);
+      expect(response.body).toMatchObject({
+        id: orderId,
+        status: "completed",
+        paymentStatus: "refund_pending",
+        refundableUntil: null,
+      });
+      const payments = response.body.payments as {
+        id: string;
+        kind: string;
+        status: string;
+        amountMinor: number;
+      }[];
+      expect(payments).toMatchObject([
+        { kind: "charge", status: "succeeded", amountMinor: 3599 },
+        { kind: "refund", status: "requested", amountMinor: 3599 },
+      ]);
+      expect(await queuedAttemptIds()).toEqual([payments[1]!.id]);
+    });
+
+    it("tells until when a paid order may be refunded: 14 days after paying", async () => {
+      const orderId = await placePaid();
+      const { rows } = await database.query<{ completed_at: Date }>(
+        "SELECT completed_at FROM payment_attempts WHERE order_id = $1",
+        [orderId],
+      );
+
+      const response = await request(app).get(`/api/v1/orders/${orderId}`);
+
+      expect(Date.parse(response.body.refundableUntil)).toBe(
+        rows[0]!.completed_at.getTime() + 14 * 24 * 60 * 60 * 1000,
+      );
+    });
+
+    it("answers 409 once the 14 days are over", async () => {
+      const orderId = await placePaid("15 days");
+
+      const response = await refund(orderId);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error).toMatchObject({
+        code: "REFUND_WINDOW_CLOSED",
+        details: { refundableUntil: expect.any(String) },
+      });
+      expect(await queuedAttemptIds()).toEqual([]);
+    });
+
+    it("answers 409 for an order not paid", async () => {
+      const placed = await place(body());
+
+      const response = await refund(placed.body.id);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("ORDER_NOT_PAID");
+    });
+
+    it("answers 409 for an order a coupon made free", async () => {
+      await database.query(`
+        INSERT INTO discount_coupons (id, customer_id, code, expired, discount_percentage, category)
+        VALUES ('${randomUUID()}', 'cust_001', 'FREE100', false, 100, NULL)
+      `);
+      const placed = await place(body(undefined, { couponCode: "FREE100" }));
+
+      const response = await refund(placed.body.id);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("NOTHING_TO_REFUND");
+    });
+
+    it("refunds once when asked twice at once", async () => {
+      const orderId = await placePaid();
+
+      const responses = await Promise.all([refund(orderId), refund(orderId)]);
+
+      expect(responses.map((response) => response.status).sort()).toEqual([
+        202, 409,
+      ]);
+      expect(
+        responses.find((response) => response.status === 409)!.body.error.code,
+      ).toBe("REFUND_IN_PROGRESS");
+      expect(await queuedAttemptIds()).toHaveLength(1);
+    });
+
+    it("answers 409 for an order already refunded", async () => {
+      const orderId = await placePaid();
+      await database.query(
+        "UPDATE orders SET payment_status = 'refunded' WHERE id = $1",
+        [orderId],
+      );
+
+      const response = await refund(orderId);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("ORDER_ALREADY_REFUNDED");
+    });
+
+    it("answers 404 for an unknown order", async () => {
+      const response = await refund(randomUUID());
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
+    });
+  });
+
+  describe("GET /orders/:orderId/refund-email", () => {
+    const refundEmailOf = (orderId: string) =>
+      request(app).get(`/api/v1/orders/${orderId}/refund-email`);
+
+    // A refunded order with its refund email sent, as the workers leave it.
+    const refundedOrder = async (sentAt: Date | null) => {
+      const placed = await place(body());
+      const orderId = placed.body.id as string;
+      const emailId = randomUUID();
+      await database.query(
+        `UPDATE orders SET status = 'completed', payment_status = 'refunded'
+         WHERE id = $1`,
+        [orderId],
+      );
+      await database.query(
+        `INSERT INTO email_notifications (id, order_id, type, status, sent_at)
+         VALUES ($1, $2, 'refund_confirmation', $3, $4)`,
+        [emailId, orderId, sentAt ? "sent" : "pending", sentAt],
+      );
+      if (sentAt) {
+        await createSimulatedEmailSender({
+          storage: container.infrastructure.storage,
+          from: "orders@example.com",
+          failureRate: 0,
+          sleep: async () => {},
+        }).send({
+          id: emailId,
+          to: OLIVER,
+          subject: "Order refunded",
+          text: "We have refunded £35.99.",
+        });
+      }
+      return { orderId, emailId };
+    };
+
+    it("shows the refund email on the order", async () => {
+      const { orderId } = await refundedOrder(null);
+
+      const response = await request(app).get(`/api/v1/orders/${orderId}`);
+
+      expect(response.body.refundEmail).toEqual({
+        status: "pending",
+        sentAt: null,
+      });
+    });
+
+    it("has no refund email for an order not refunded", async () => {
+      const placed = await place(body());
+
+      expect(placed.body.refundEmail).toBeNull();
+      expect((await refundEmailOf(placed.body.id)).body.error.code).toBe(
+        "EMAIL_NOT_SENT",
+      );
+    });
+
+    it("shows the email as the customer received it", async () => {
+      const sentAt = new Date("2026-12-11T09:00:00Z");
+      const { orderId, emailId } = await refundedOrder(sentAt);
+
+      const response = await refundEmailOf(orderId);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        id: emailId,
+        from: "orders@example.com",
+        to: OLIVER,
+        subject: "Order refunded",
+        sentAt: sentAt.toISOString(),
+        text: "We have refunded £35.99.",
+      });
+    });
+
+    it("answers 404 until it is sent", async () => {
+      const { orderId } = await refundedOrder(null);
+
+      const response = await refundEmailOf(orderId);
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe("EMAIL_NOT_SENT");
+    });
+  });
 });
