@@ -1,0 +1,188 @@
+# The whole shop as it would run in production, on one machine:
+#   npm run production:up      (then http://localhost:8000)
+#   npm run production:down
+# Its own compose project, database and Redis, apart from development's,
+# so starting or removing it never touches development data. The frontend
+# is built from ../react-app-fena (FRONTEND_DIR to change it).
+name: fena-production
+
+x-app: &app
+  build: .
+  image: fena-app:production
+  restart: unless-stopped
+  env_file:
+    - path: .env.production
+  environment: &app-environment
+    NODE_ENV: production
+    DATABASE_URL: postgres://postgres:postgres@postgres:5432/fena_shop
+    REDIS_URL: redis://redis:6379/0
+    QUEUE_REDIS_URL: redis://redis-queue:6379/0
+    CLIENT_ORIGIN: http://localhost:8000
+    # nginx (the web service) is the one proxy in front of the API.
+    TRUST_PROXY_HOPS: 1
+  # Every API copy and worker shares the files the app writes.
+  volumes:
+    - storage:/app/storage/files
+
+# Database connections: each process opens at most DATABASE_POOL_MAX
+# (10 by default), and PostgreSQL accepts 100. A worker holds a connection
+# only while it reads or saves a row, not while it waits for the provider,
+# so it gets 5: 4 API copies x 10 + 8 workers x 5 = 80, leaving room for
+# the setup step and for looking at the data.
+x-worker: &worker
+  <<: *app
+  environment:
+    <<: *app-environment
+    DATABASE_POOL_MAX: 5
+  # The image's check calls the API's /health, and a worker serves no HTTP:
+  # it is healthy while it can reach the queue's Redis.
+  healthcheck:
+    test:
+      - CMD
+      - node
+      - -e
+      - "require('node:net').connect(6379, 'redis-queue').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"
+    interval: 30s
+    timeout: 5s
+    start_period: 10s
+    start_interval: 1s
+  depends_on:
+    setup:
+      condition: service_completed_successfully
+    redis-queue:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fena_shop
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    # Only on this machine, to look at the data (e.g. psql -p 5433).
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres -d fena_shop
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+
+  # Rate limit counters: nothing here is the source of truth, so it is not
+  # saved, and the least recently used keys go when it is full.
+  redis:
+    image: redis:8
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--maxmemory",
+        "256mb",
+        "--maxmemory-policy",
+        "allkeys-lru",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+      ]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
+
+  # Background jobs: never evicted, and every write saved to disk.
+  redis-queue:
+    image: redis:8
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--maxmemory-policy",
+        "noeviction",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+      ]
+    volumes:
+      - redis_queue_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
+
+  # Runs once before the app starts: applies the migrations, then seeds the
+  # example data and the generated shop (both skip what is already there).
+  setup:
+    <<: *app
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - >-
+        node node_modules/node-pg-migrate/bin/node-pg-migrate up
+        -m database/migrations &&
+        node dist/scripts/seed.js &&
+        node dist/scripts/seedShop.js
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-environment
+      PORT: 3000
+    deploy:
+      replicas: 4
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+
+  payments-worker:
+    <<: *worker
+    command: ["node", "dist/worker.js", "payments"]
+    deploy:
+      replicas: 4
+
+  emails-worker:
+    <<: *worker
+    command: ["node", "dist/worker.js", "emails"]
+    deploy:
+      replicas: 4
+
+  # The frontend, served by nginx, which passes /api on to the API copies:
+  # http://localhost:8000
+  web:
+    build: ${FRONTEND_DIR:-../react-app-fena}
+    image: fena-web:production
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: api:3000
+    ports:
+      - "127.0.0.1:8000:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_queue_data:
+  storage:

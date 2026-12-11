@@ -31,7 +31,7 @@ Then open **http://localhost:5173**. Use `localhost`, not `127.0.0.1`: the login
 2. Any new migrations, then the initial customers, discount coupons and products (`npm run db:seed`, from [src/scripts/seed/seedData.ts](src/scripts/seed/seedData.ts); rows that already exist are kept).
 3. One API, one payments worker, one emails worker and the frontend's dev server, each reloading when its code changes. Their logs are prefixed `[api]`, `[payments]`, `[emails]` and `[web]`. The API listens on the `PORT` set in `.env` (3000), and the frontend on 5173, forwarding `/api` to the API.
 
-`npm run dev:backend` does the same without the frontend, for working on the API alone. To run several copies of the API behind nginx, see [Several copies of the API](#several-copies-of-the-api).
+`npm run dev:backend` does the same without the frontend, for working on the API alone. To run the shop as in production, with several copies of the API and the workers, see [Production-like environment](#production-like-environment).
 
 Stopping them with Ctrl+C leaves the containers running, so the next start is quick. `npm run services:down` stops them; the database is kept.
 
@@ -388,6 +388,9 @@ nginx sends each request to the copy with the fewest requests in progress and no
 | `npm run services:up` / `npm run services:down` | Start or stop the containers                                                                                       |
 | `npm run services:logs`                         | Follow the container logs                                                                                          |
 | `npm run scaling:up` / `npm run scaling:down`   | Start or stop 4 API copies behind nginx                                                                            |
+| `npm run production:up` / `production:down`     | Start or remove the production-like shop                                                                           |
+| `npm run production:logs`                       | Follow the production-like shop's logs                                                                             |
+| `npm run db:seed:shop`                          | Add the generated shop to the database                                                                             |
 | `npm run build` / `npm start`                   | Compile and run the build                                                                                          |
 | `npm run start:worker`                          | Run the built worker, for every queue                                                                              |
 | `npm run lint` / `npm run format:check`         | Check code quality                                                                                                 |
@@ -420,6 +423,51 @@ load-testing/         Data generator and load test
 ```
 
 Each feature follows the same flow: route, controller, service, repository, created in its `<name>.feature.ts` and registered in [src/features/createFeatures.ts](src/features/createFeatures.ts). Controllers declare their Zod schemas through `validatedHandler`, which types the validated input.
+
+## Production-like environment
+
+The whole shop runs as it would in production, on one machine, with one command. It needs Docker and the frontend repository (`react-app-fena`) next to this one (or `FRONTEND_DIR` set to its folder):
+
+```bash
+npm run production:up     # build, start, and wait until everything is healthy
+```
+
+The shop is then on **http://localhost:8000**. The first start builds the images and seeds the database, which takes a minute or two; later starts take seconds.
+
+[docker-compose.production.yml](docker-compose.production.yml) is its own compose project (`fena-production`), with its own database, Redis and volumes, so it never touches development's containers or data:
+
+| Service                | Copies | What it does                                                                              |
+| ---------------------- | ------ | ----------------------------------------------------------------------------------------- |
+| `web`                  | 1      | nginx: serves the built frontend, and spreads `/api` across the API copies, on one origin |
+| `api`                  | 4      | The API, `NODE_ENV=production`                                                            |
+| `payments-worker`      | 4      | Takes payments and refunds; every copy takes jobs from the same queue                     |
+| `emails-worker`        | 4      | Sends the emails                                                                          |
+| `setup`                | once   | Applies the migrations, then seeds; the app starts only once it has finished              |
+| `postgres`             | 1      | The shop's database, on `127.0.0.1:5433` to look at it                                    |
+| `redis`, `redis-queue` | 1 each | Rate limits, and the job queues (saved to disk)                                           |
+
+**Database connections**: PostgreSQL accepts 100. Each API copy opens at most 10 and each worker 5 (`DATABASE_POOL_MAX`), since a worker holds a connection only while it reads or saves a row, not while it waits 3 to 5 seconds for the provider: 4 × 10 + 8 × 5 = 80 at most. Before adding copies, check that the sum stays under 100; for many more, put PgBouncer in front of the database.
+
+Copies are not added automatically: Compose runs the number set in the file, or given with `--scale`. A container platform (Kubernetes with KEDA, ECS) could add workers when the queue grows.
+
+Every API copy and worker shares one volume for the files the app writes, so an email one worker sends can be read back by any API copy.
+
+**The seed** ([src/scripts/seedShop.ts](src/scripts/seedShop.ts)) adds a medium-sized shop next to the example data: 1,000 customers with 2,000 coupons, 500 products and 20,000 orders over the last 180 days, paid, expired or refunded, with their items, payment attempts, and confirmation and refund emails. Customers' order counts and used coupons match the orders. The example customers (such as `oliver.bennett@example.com`) are left as they are, so they can be used by hand. It runs once; later starts keep the data.
+
+**Settings**: the first `production:up` creates `.env.production` from [.env.production.example](.env.production.example), with a random `JWT_SECRET`. The database, Redis and `CLIENT_ORIGIN` are set in the compose file.
+
+```bash
+npm run production:logs                                      # follow every service's logs
+docker compose -f docker-compose.production.yml ps           # what runs, and whether it is healthy
+docker compose -f docker-compose.production.yml up -d --scale api=5   # one more API copy (90 connections)
+npm run production:down                                      # stop and remove it, keeping the data
+docker compose -f docker-compose.production.yml down -v      # remove the data too
+```
+
+**What it doesn't have yet**:
+
+- No maintenance worker: expiring unpaid orders, the outbox relay and the redrive jobs are not part of this version (see [Known limitations](#known-limitations)). So an unpaid order stays `pending` after its 10 minutes, and the seed's few `dead` confirmation emails are never sent again.
+- One machine. A real deployment would run the same images on a container platform (ECS, Kubernetes) across machines, with a managed PostgreSQL and Redis, S3 instead of the shared volume (see [Background jobs](#background-jobs)), secrets from a secrets manager, HTTPS in front, and logs and metrics collected centrally.
 
 ## Docker
 
