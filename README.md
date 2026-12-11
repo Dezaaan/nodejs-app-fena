@@ -199,7 +199,7 @@ The email server failing is temporary, so the job tries again, 5 times over abou
 
 `GET /orders/:id/confirmation-email` answers with the email as the customer received it (`from`, `to`, `subject`, `sentAt` and its `text`), so the order's page can open it. It is read back from the simulated server's file, so it shows exactly what was sent; with a real email service, which keeps no copy for the app, this endpoint would go. It answers `404` `EMAIL_NOT_SENT` until the email is sent, and `ORDER_NOT_FOUND` for an unknown order.
 
-The email server is simulated ([src/features/emails/simulatedEmailSender.ts](src/features/emails/simulatedEmailSender.ts)), behind the `EmailSender` type a real one would implement. It fails 10% of tries at random (`EMAIL_FAILURE_RATE`), so retries can be seen in the logs. Instead of delivering, it writes each email to `STORAGE_DIR` as `email-<id>.eml`, which any email client opens. The sender is `EMAIL_FROM` (default `orders@example.com`).
+The email server is simulated ([src/features/emails/simulatedEmailSender.ts](src/features/emails/simulatedEmailSender.ts)), behind the `EmailSender` type a real one would implement. It takes 5 seconds a try, slow enough for the order's page to show the email on its way, and fails 30% of tries at random (`EMAIL_FAILURE_RATE`), so retries can be seen in the logs. Instead of delivering, it writes each email to `STORAGE_DIR` as `email-<id>.eml`, which any email client opens. The sender is `EMAIL_FROM` (default `orders@example.com`).
 
 ## Background jobs
 
@@ -228,7 +228,9 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `PAYMENT_MIN_LATENCY_MS`        | No       | `3000`          | Shortest time the simulated provider takes to answer                         |
 | `PAYMENT_MAX_LATENCY_MS`        | No       | `5000`          | Longest time the simulated provider takes to answer                          |
 | `EMAILS_WORKER_CONCURRENCY`     | No       | `5`             | Emails one emails worker process sends at the same time                      |
-| `EMAIL_FAILURE_RATE`            | No       | `0.1`           | Share of tries the simulated email server fails, from 0 to 1                 |
+| `EMAIL_FAILURE_RATE`            | No       | `0.3`           | Share of tries the simulated email server fails, from 0 to 1                 |
+| `EMAIL_MIN_LATENCY_MS`          | No       | `5000`          | Shortest time a try of the simulated email server takes                      |
+| `EMAIL_MAX_LATENCY_MS`          | No       | `5000`          | Longest time a try of the simulated email server takes                       |
 | `EMAIL_FROM`                    | No       | see Emails      | Sender of the emails customers get                                           |
 | `CLIENT_ORIGIN`                 | Yes      |                 | Frontend origin, allowed by CORS and the auth routes                         |
 | `JWT_SECRET`                    | Yes      |                 | Access token signing key, at least 32 characters                             |

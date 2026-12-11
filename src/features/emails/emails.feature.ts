@@ -67,6 +67,8 @@ export const createEmailsFeature = ({
           storage,
           from: config.from,
           failureRate: config.failureRate,
+          minLatencyMs: config.minLatencyMs,
+          maxLatencyMs: config.maxLatencyMs,
         }),
         findOrder: (orderId) => ordersRepository.findOrderById(orderId),
         logger,
