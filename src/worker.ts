@@ -49,6 +49,9 @@ const start = async (): Promise<void> => {
   const { features } = container;
 
   await database.healthCheck();
+  // The simulated payment provider and email server read their outage
+  // switches from it.
+  await redis.connect();
 
   const workers = await Promise.all(
     queues.map(async (queue) => CONSUMERS[queue]!(container)),

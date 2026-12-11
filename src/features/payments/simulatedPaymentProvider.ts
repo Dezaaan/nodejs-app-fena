@@ -5,6 +5,9 @@ import type { PaymentProvider } from "./paymentProvider.js";
 // Stands in for a real provider: it takes a while to answer and declines
 // some charges. Refunds are always accepted.
 //
+// While its outage switch is on (npm run outage -- payments on), it gives
+// no answer at all, as a provider that is down.
+//
 // The answer is worked out from the idempotency key, so asking again with
 // the same key gives the same answer, from any worker and after a restart,
 // with nothing stored: the same promise a real provider's idempotency
@@ -21,6 +24,8 @@ export type SimulatedPaymentProviderOptions = {
   failureRate: number;
   minLatencyMs: number;
   maxLatencyMs: number;
+  // Whether the outage switch is on.
+  isDown?: () => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
 };
 
@@ -37,12 +42,19 @@ export const createSimulatedPaymentProvider = ({
   failureRate,
   minLatencyMs,
   maxLatencyMs,
+  isDown = () => Promise.resolve(false),
   sleep = defaultSleep,
 }: SimulatedPaymentProviderOptions): PaymentProvider => {
-  const answerLater = () =>
-    sleep(
+  // A provider that is down answers neither charges nor refunds.
+  const answerLater = async () => {
+    if (await isDown()) {
+      throw new Error("Payment provider unavailable");
+    }
+
+    await sleep(
       Math.round(minLatencyMs + Math.random() * (maxLatencyMs - minLatencyMs)),
     );
+  };
 
   return {
     charge: async ({ idempotencyKey }) => {

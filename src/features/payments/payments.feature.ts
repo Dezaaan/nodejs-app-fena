@@ -2,6 +2,7 @@ import type { AppConfig } from "../../config/config.js";
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { Database } from "../../infrastructure/database/database.types.js";
 import type { JobWorker } from "../../infrastructure/queue/jobQueue.js";
+import type { SimulatedOutages } from "../../shared/simulation/simulatedOutages.js";
 import type { EmailsProducer } from "../emails/emails.producer.js";
 import { startPaymentsConsumer } from "./payments.consumer.js";
 import {
@@ -35,6 +36,8 @@ type Dependencies = {
   config: AppConfig["payments"];
   // Asks for the confirmation email of an order a payment paid.
   emailsProducer: EmailsProducer;
+  // The simulated provider's outage switch.
+  outages: SimulatedOutages;
 };
 
 export const createPaymentsFeature = ({
@@ -43,6 +46,7 @@ export const createPaymentsFeature = ({
   queueUrl,
   config,
   emailsProducer,
+  outages,
 }: Dependencies): PaymentsFeature => {
   const queue = createPaymentsQueue({ url: queueUrl, logger });
   const producer = createPaymentsProducer({ queue, logger });
@@ -63,6 +67,7 @@ export const createPaymentsFeature = ({
           failureRate: config.failureRate,
           minLatencyMs: config.minLatencyMs,
           maxLatencyMs: config.maxLatencyMs,
+          isDown: () => outages.isDown("payments"),
         }),
         emailsProducer,
         paymentsProducer: producer,

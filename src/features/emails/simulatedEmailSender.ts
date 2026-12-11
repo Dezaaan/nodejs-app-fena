@@ -8,6 +8,9 @@ import type { EmailSender } from "./emailSender.js";
 // it writes each email to the file storage as email-<id>.eml, which any
 // email client opens.
 //
+// While its outage switch is on (npm run outage -- emails on), every try
+// fails, as a server that is down.
+//
 // Unlike a declined payment, a failure here is temporary: each try fails
 // at random, so trying again usually works. Sending the same email twice
 // writes the same file again, so it is never delivered twice.
@@ -19,6 +22,8 @@ export type SimulatedEmailSenderOptions = {
   failureRate: number;
   minLatencyMs?: number;
   maxLatencyMs?: number;
+  // Whether the outage switch is on.
+  isDown?: () => Promise<boolean>;
   random?: () => number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
@@ -40,11 +45,16 @@ export const createSimulatedEmailSender = ({
   failureRate,
   minLatencyMs = 100,
   maxLatencyMs = 500,
+  isDown = () => Promise.resolve(false),
   random = Math.random,
   sleep = defaultSleep,
   now = () => new Date(),
 }: SimulatedEmailSenderOptions): EmailSender => ({
   send: async ({ id, to, subject, text }) => {
+    if (await isDown()) {
+      throw new Error("Email server unavailable");
+    }
+
     await sleep(
       Math.round(minLatencyMs + random() * (maxLatencyMs - minLatencyMs)),
     );

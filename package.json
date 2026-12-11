@@ -32,6 +32,7 @@
     "test:api": "node --env-file=.env.test ./node_modules/vitest/vitest.mjs run tests/api",
     "test:all": "node --env-file=.env.test ./node_modules/vitest/vitest.mjs run",
     "typecheck": "tsc --noEmit",
+    "outage": "tsx src/scripts/outage.ts",
     "user:set-role": "tsx src/scripts/setUserRole.ts",
     "load:setup": "tsx load-testing/setup.ts",
     "load:seed": "tsx load-testing/seed.ts",
