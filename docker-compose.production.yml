@@ -24,8 +24,16 @@ x-app: &app
   volumes:
     - storage:/app/storage/files
 
+# Database connections: each process opens at most DATABASE_POOL_MAX
+# (10 by default), and PostgreSQL accepts 100. A worker holds a connection
+# only while it reads or saves a row, not while it waits for the provider,
+# so it gets 5: 4 API copies x 10 + 8 workers x 5 = 80, leaving room for
+# the setup step and for looking at the data.
 x-worker: &worker
   <<: *app
+  environment:
+    <<: *app-environment
+    DATABASE_POOL_MAX: 5
   # The image's check calls the API's /health, and a worker serves no HTTP:
   # it is healthy while it can reach the queue's Redis.
   healthcheck:
@@ -152,13 +160,13 @@ services:
     <<: *worker
     command: ["node", "dist/worker.js", "payments"]
     deploy:
-      replicas: 2
+      replicas: 4
 
   emails-worker:
     <<: *worker
     command: ["node", "dist/worker.js", "emails"]
     deploy:
-      replicas: 2
+      replicas: 4
 
   # The frontend, served by nginx, which passes /api on to the API copies:
   # http://localhost:8000

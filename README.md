@@ -394,11 +394,15 @@ The shop is then on **http://localhost:8000**. The first start builds the images
 | ---------------------- | ------ | ----------------------------------------------------------------------------------------- |
 | `web`                  | 1      | nginx: serves the built frontend, and spreads `/api` across the API copies, on one origin |
 | `api`                  | 4      | The API, `NODE_ENV=production`                                                            |
-| `payments-worker`      | 2      | Takes payments; both take jobs from the same queue                                        |
-| `emails-worker`        | 2      | Sends the emails                                                                          |
+| `payments-worker`      | 4      | Takes payments; every copy takes jobs from the same queue                                 |
+| `emails-worker`        | 4      | Sends the emails                                                                          |
 | `setup`                | once   | Applies the migrations, then seeds; the app starts only once it has finished              |
 | `postgres`             | 1      | The shop's database, on `127.0.0.1:5433` to look at it                                    |
 | `redis`, `redis-queue` | 1 each | Rate limits, and the job queues (saved to disk)                                           |
+
+**Database connections**: PostgreSQL accepts 100. Each API copy opens at most 10 and each worker 5 (`DATABASE_POOL_MAX`), since a worker holds a connection only while it reads or saves a row, not while it waits 3 to 5 seconds for the provider: 4 × 10 + 8 × 5 = 80 at most. Before adding copies, check that the sum stays under 100; for many more, put PgBouncer in front of the database.
+
+Copies are not added automatically: Compose runs the number set in the file, or given with `--scale`. A container platform (Kubernetes with KEDA, ECS) could add workers when the queue grows.
 
 Every API copy and worker shares one volume for the files the app writes, so an email one worker sends can be read back by any API copy.
 
@@ -409,7 +413,7 @@ Every API copy and worker shares one volume for the files the app writes, so an 
 ```bash
 npm run production:logs                                      # follow every service's logs
 docker compose -f docker-compose.production.yml ps           # what runs, and whether it is healthy
-docker compose -f docker-compose.production.yml up -d --scale api=6   # more API copies
+docker compose -f docker-compose.production.yml up -d --scale api=5   # one more API copy (90 connections)
 npm run production:down                                      # stop and remove it, keeping the data
 docker compose -f docker-compose.production.yml down -v      # remove the data too
 ```
