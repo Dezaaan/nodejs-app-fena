@@ -1,5 +1,6 @@
 import type { Logger } from "../../infrastructure/createLogger.js";
 import type { JobWorker } from "../../infrastructure/queue/jobQueue.js";
+import type { EmailsRedrive } from "../emails/emails.redrive.js";
 import type { EmailsRelay } from "../emails/emails.relay.js";
 import type { OrdersService } from "../orders/orders.service.js";
 import type { PaymentsRedrive } from "../payments/payments.redrive.js";
@@ -30,6 +31,7 @@ type Dependencies = {
   paymentsRelay: PaymentsRelay;
   emailsRelay: EmailsRelay;
   paymentsRedrive: PaymentsRedrive;
+  emailsRedrive: EmailsRedrive;
 };
 
 export const createMaintenanceFeature = ({
@@ -39,6 +41,7 @@ export const createMaintenanceFeature = ({
   paymentsRelay,
   emailsRelay,
   paymentsRedrive,
+  emailsRedrive,
 }: Dependencies): MaintenanceFeature => {
   const queue = createMaintenanceQueue({ url: queueUrl, logger });
 
@@ -69,6 +72,13 @@ export const createMaintenanceFeature = ({
       everyMs: REDRIVE_EVERY_MS,
       run: async () => {
         await paymentsRedrive.redrive();
+      },
+    },
+    {
+      name: "redrive-emails",
+      everyMs: REDRIVE_EVERY_MS,
+      run: async () => {
+        await emailsRedrive.redrive();
       },
     },
   ];

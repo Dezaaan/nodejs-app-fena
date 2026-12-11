@@ -161,4 +161,42 @@ export const createPostgresEmailsRepository = ({
 
     return result.rows.map((row) => row.id);
   },
+
+  requeueDead: async (maxRedrives, limit) => {
+    const result = await database.query<{ id: string }>(
+      `
+        UPDATE email_notifications
+        SET status = 'pending', redrive_count = redrive_count + 1,
+          attempts = 0, updated_at = current_timestamp
+        WHERE id IN (
+          SELECT id
+          FROM email_notifications
+          WHERE status = 'dead' AND redrive_count < $1
+          ORDER BY updated_at
+          LIMIT $2
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id
+      `,
+      [maxRedrives, limit],
+    );
+
+    return result.rows.map((row) => row.id);
+  },
+
+  countDead: async (maxRedrives) => {
+    const result = await database.query<{ waiting: number; given_up: number }>(
+      `
+        SELECT
+          count(*) FILTER (WHERE redrive_count < $1)::integer AS waiting,
+          count(*) FILTER (WHERE redrive_count >= $1)::integer AS given_up
+        FROM email_notifications
+        WHERE status = 'dead'
+      `,
+      [maxRedrives],
+    );
+    const row = result.rows[0]!;
+
+    return { waiting: row.waiting, givenUp: row.given_up };
+  },
 });

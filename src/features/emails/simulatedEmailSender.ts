@@ -78,4 +78,6 @@ export const createSimulatedEmailSender = ({
 
     await storage.write(emailFileKey(id), Readable.from([content]));
   },
+
+  isAvailable: async () => !(await isDown()),
 });

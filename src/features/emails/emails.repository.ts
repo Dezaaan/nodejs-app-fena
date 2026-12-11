@@ -32,6 +32,15 @@ export type EmailsRepository = {
   // never take the same one.
   takeStale(olderThanMs: number, limit: number): Promise<string[]>;
 
+  // Puts up to `limit` dead emails sent again fewer than `maxRedrives`
+  // times back to pending, oldest first, counting the redrive. Two calls
+  // at once never take the same one.
+  requeueDead(maxRedrives: number, limit: number): Promise<string[]>;
+
+  // Dead emails that may still be sent again (`waiting`), and those that
+  // were sent again `maxRedrives` times and wait for a person (`givenUp`).
+  countDead(maxRedrives: number): Promise<{ waiting: number; givenUp: number }>;
+
   // The order's email of this type; `email` is null until it is asked
   // for (the order is paid, or refunded). Null when there is no such order.
   findOrderEmail(
