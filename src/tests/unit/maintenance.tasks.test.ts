@@ -11,6 +11,7 @@ const createTasks = () => {
     expireOverdueOrders: vi.fn(async () => 0),
     relayPayments: vi.fn(async () => 0),
     relayEmails: vi.fn(async () => 0),
+    redrivePayments: vi.fn(async () => 0),
   };
 
   const { tasks } = createMaintenanceFeature({
@@ -21,6 +22,7 @@ const createTasks = () => {
     } as unknown as OrdersService,
     paymentsRelay: { relay: work.relayPayments },
     emailsRelay: { relay: work.relayEmails },
+    paymentsRedrive: { redrive: work.redrivePayments },
   });
 
   const run = (name: string) => tasks.find((task) => task.name === name)!.run();

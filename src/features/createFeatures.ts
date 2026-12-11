@@ -58,6 +58,7 @@ export const createFeatures = (
     ordersService: orders.service,
     paymentsRelay: payments.relay,
     emailsRelay: emails.relay,
+    paymentsRedrive: payments.redrive,
   });
 
   return {

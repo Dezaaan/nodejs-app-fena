@@ -71,4 +71,13 @@ export type PaymentsRepository = {
   // changed now, so the next call doesn't take it again straight away, and
   // two calls at once never take the same one.
   takeStale(olderThanMs: number, limit: number): Promise<string[]>;
+
+  // Puts up to `limit` dead attempts sent again fewer than `maxRedrives`
+  // times back to requested, oldest first, counting the redrive. Two calls
+  // at once never take the same one.
+  requeueDead(maxRedrives: number, limit: number): Promise<string[]>;
+
+  // Dead attempts that may still be sent again (`waiting`), and those that
+  // were sent again `maxRedrives` times and wait for a person (`givenUp`).
+  countDead(maxRedrives: number): Promise<{ waiting: number; givenUp: number }>;
 };

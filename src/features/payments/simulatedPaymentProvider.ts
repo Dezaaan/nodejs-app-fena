@@ -82,5 +82,7 @@ export const createSimulatedPaymentProvider = ({
 
       return { reference: `sim_re_${digest.toString("hex", 8, 20)}` };
     },
+
+    isAvailable: async () => !(await isDown()),
   };
 };

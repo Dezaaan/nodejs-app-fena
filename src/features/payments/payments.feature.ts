@@ -13,6 +13,10 @@ import {
   createPaymentsDeadLetterQueue,
   createPaymentsQueue,
 } from "./payments.queue.js";
+import {
+  createPaymentsRedrive,
+  type PaymentsRedrive,
+} from "./payments.redrive.js";
 import { createPaymentsRelay, type PaymentsRelay } from "./payments.relay.js";
 import { createPostgresPaymentsRepository } from "./payments.repository.postgres.js";
 import { createPaymentsService } from "./payments.service.js";
@@ -23,9 +27,12 @@ export type PaymentsFeature = {
   // Queues again the attempts whose job was lost; the maintenance worker
   // runs it.
   relay: PaymentsRelay;
+  // Sends dead payments again once the provider is back; the maintenance
+  // worker runs it.
+  redrive: PaymentsRedrive;
   // Started by the payments worker process only (worker.ts payments).
   startConsumer(): JobWorker;
-  // Closes the producer's queue connection, if one was opened.
+  // Closes the producer's and the redrive's queue connections, if opened.
   close(): Promise<void>;
 };
 
@@ -50,6 +57,15 @@ export const createPaymentsFeature = ({
 }: Dependencies): PaymentsFeature => {
   const queue = createPaymentsQueue({ url: queueUrl, logger });
   const producer = createPaymentsProducer({ queue, logger });
+  const paymentsRepository = createPostgresPaymentsRepository({ database });
+  const paymentProvider = createSimulatedPaymentProvider({
+    failureRate: config.failureRate,
+    minLatencyMs: config.minLatencyMs,
+    maxLatencyMs: config.maxLatencyMs,
+    isDown: () => outages.isDown("payments"),
+  });
+  // The redrive's own, to remove the dead letters it sends again.
+  const deadLetters = createPaymentsDeadLetterQueue({ url: queueUrl, logger });
 
   const startConsumer = (): JobWorker => {
     const deadLetterQueue = createPaymentsDeadLetterQueue({
@@ -62,13 +78,8 @@ export const createPaymentsFeature = ({
       concurrency: config.workerConcurrency,
       logger,
       paymentsService: createPaymentsService({
-        paymentsRepository: createPostgresPaymentsRepository({ database }),
-        paymentProvider: createSimulatedPaymentProvider({
-          failureRate: config.failureRate,
-          minLatencyMs: config.minLatencyMs,
-          maxLatencyMs: config.maxLatencyMs,
-          isDown: () => outages.isDown("payments"),
-        }),
+        paymentsRepository,
+        paymentProvider,
         emailsProducer,
         paymentsProducer: producer,
         logger,
@@ -87,12 +98,17 @@ export const createPaymentsFeature = ({
 
   return {
     producer,
-    relay: createPaymentsRelay({
-      paymentsRepository: createPostgresPaymentsRepository({ database }),
+    relay: createPaymentsRelay({ paymentsRepository, producer, logger }),
+    redrive: createPaymentsRedrive({
+      paymentsRepository,
+      paymentProvider,
       producer,
+      deadLetterQueue: deadLetters,
       logger,
     }),
     startConsumer,
-    close: () => queue.close(),
+    close: async () => {
+      await Promise.all([queue.close(), deadLetters.close()]);
+    },
   };
 };

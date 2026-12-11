@@ -2,6 +2,7 @@ import type { Logger } from "../../infrastructure/createLogger.js";
 import type { JobWorker } from "../../infrastructure/queue/jobQueue.js";
 import type { EmailsRelay } from "../emails/emails.relay.js";
 import type { OrdersService } from "../orders/orders.service.js";
+import type { PaymentsRedrive } from "../payments/payments.redrive.js";
 import type { PaymentsRelay } from "../payments/payments.relay.js";
 import { startMaintenanceConsumer } from "./maintenance.consumer.js";
 import { createMaintenanceQueue } from "./maintenance.queue.js";
@@ -11,6 +12,7 @@ import type { MaintenanceTask } from "./maintenance.types.js";
 // after its expiresAt.
 export const EXPIRE_ORDERS_EVERY_MS = 30_000;
 export const OUTBOX_RELAY_EVERY_MS = 30_000;
+export const REDRIVE_EVERY_MS = 60_000;
 
 export type MaintenanceFeature = {
   tasks: MaintenanceTask[];
@@ -27,6 +29,7 @@ type Dependencies = {
   ordersService: OrdersService;
   paymentsRelay: PaymentsRelay;
   emailsRelay: EmailsRelay;
+  paymentsRedrive: PaymentsRedrive;
 };
 
 export const createMaintenanceFeature = ({
@@ -35,6 +38,7 @@ export const createMaintenanceFeature = ({
   ordersService,
   paymentsRelay,
   emailsRelay,
+  paymentsRedrive,
 }: Dependencies): MaintenanceFeature => {
   const queue = createMaintenanceQueue({ url: queueUrl, logger });
 
@@ -58,6 +62,13 @@ export const createMaintenanceFeature = ({
         const failed = results.find((result) => result.status === "rejected");
 
         if (failed) throw failed.reason;
+      },
+    },
+    {
+      name: "redrive-payments",
+      everyMs: REDRIVE_EVERY_MS,
+      run: async () => {
+        await paymentsRedrive.redrive();
       },
     },
   ];
