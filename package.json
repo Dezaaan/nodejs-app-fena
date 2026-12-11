@@ -38,7 +38,10 @@
     "services:down": "docker compose --profile scaling down",
     "services:logs": "docker compose --profile scaling logs -f --tail 100",
     "scaling:up": "docker compose --profile scaling up -d --build --wait --scale api=4",
-    "scaling:down": "docker compose --profile scaling stop api nginx"
+    "scaling:down": "docker compose --profile scaling stop api nginx",
+    "production:up": "node scripts/production-env.mjs && docker compose -f docker-compose.production.yml up -d --build --wait",
+    "production:down": "docker compose -f docker-compose.production.yml down",
+    "production:logs": "docker compose -f docker-compose.production.yml logs -f --tail 100"
   },
   "dependencies": {
     "argon2": "^0.45.2",
