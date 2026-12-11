@@ -425,7 +425,7 @@ The shop is then on **http://localhost:8000**. The first start builds the images
 | ---------------------- | ------ | ----------------------------------------------------------------------------------------- |
 | `web`                  | 1      | nginx: serves the built frontend, and spreads `/api` across the API copies, on one origin |
 | `api`                  | 4      | The API, `NODE_ENV=production`                                                            |
-| `payments-worker`      | 4      | Takes payments; every copy takes jobs from the same queue                                 |
+| `payments-worker`      | 4      | Takes payments and refunds; every copy takes jobs from the same queue                     |
 | `emails-worker`        | 4      | Sends the emails                                                                          |
 | `setup`                | once   | Applies the migrations, then seeds; the app starts only once it has finished              |
 | `postgres`             | 1      | The shop's database, on `127.0.0.1:5433` to look at it                                    |
@@ -437,7 +437,7 @@ Copies are not added automatically: Compose runs the number set in the file, or 
 
 Every API copy and worker shares one volume for the files the app writes, so an email one worker sends can be read back by any API copy.
 
-**The seed** ([src/scripts/seedShop.ts](src/scripts/seedShop.ts)) adds a medium-sized shop next to the example data: 1,000 customers with 2,000 coupons, 500 products and 20,000 orders over the last 180 days, paid, expired or refunded, with their items, payment attempts and confirmation emails. Customers' order counts and used coupons match the orders. The example customers (such as `oliver.bennett@example.com`) are left as they are, so they can be used by hand. It runs once; later starts keep the data.
+**The seed** ([src/scripts/seedShop.ts](src/scripts/seedShop.ts)) adds a medium-sized shop next to the example data: 1,000 customers with 2,000 coupons, 500 products and 20,000 orders over the last 180 days, paid, expired or refunded, with their items, payment attempts, and confirmation and refund emails. Customers' order counts and used coupons match the orders. The example customers (such as `oliver.bennett@example.com`) are left as they are, so they can be used by hand. It runs once; later starts keep the data.
 
 **Settings**: the first `production:up` creates `.env.production` from [.env.production.example](.env.production.example), with a random `JWT_SECRET`. The database, Redis and `CLIENT_ORIGIN` are set in the compose file.
 
@@ -451,7 +451,7 @@ docker compose -f docker-compose.production.yml down -v      # remove the data t
 
 **What it doesn't have yet**:
 
-- No maintenance worker: expiring unpaid orders, the outbox relay and the redrive jobs come with their own change. Until then, an unpaid order stays `pending` after its 10 minutes, and the seed's few `dead` confirmation emails are never sent again.
+- No maintenance worker: expiring unpaid orders, the outbox relay and the redrive jobs are not part of this version (see [Known limitations](#known-limitations)). So an unpaid order stays `pending` after its 10 minutes, and the seed's few `dead` confirmation emails are never sent again.
 - One machine. A real deployment would run the same images on a container platform (ECS, Kubernetes) across machines, with a managed PostgreSQL and Redis, S3 instead of the shared volume (see [Background jobs](#background-jobs)), secrets from a secrets manager, HTTPS in front, and logs and metrics collected centrally.
 
 ## Docker
