@@ -259,3 +259,62 @@ describe("expireOverdueOrders", () => {
     });
   });
 });
+
+describe("counting abandoned orders", () => {
+  const counts = async () =>
+    (
+      await database.query<{
+        abandoned_orders_count: number;
+        completed_orders_count: number;
+      }>(
+        `SELECT abandoned_orders_count, completed_orders_count
+         FROM customers WHERE id = 'cust_001'`,
+      )
+    ).rows[0]!;
+
+  it("adds each expired order to its customer's abandoned orders", async () => {
+    await order();
+    await order({ paymentStatus: "pending" });
+
+    await createService().expireOverdueOrders();
+
+    expect(await counts()).toEqual({
+      abandoned_orders_count: 2,
+      completed_orders_count: 0,
+    });
+  });
+
+  it("counts only the orders that expired", async () => {
+    await order({ expiresIn: "1 minute" });
+    await order({ status: "completed", paymentStatus: "paid" });
+
+    await createService().expireOverdueOrders();
+    await createService().expireOverdueOrders();
+
+    expect((await counts()).abandoned_orders_count).toBe(0);
+  });
+
+  it("counts each customer's own orders", async () => {
+    await database.query(`
+      INSERT INTO customers (id, name, email, delivery_country, order_currency)
+      VALUES ('cust_002', 'Ava Murphy', 'ava@example.com', 'IE', 'EUR')
+    `);
+    await order();
+    const other = await order();
+    await database.query(
+      "UPDATE orders SET customer_id = 'cust_002' WHERE id = $1",
+      [other],
+    );
+
+    await createService().expireOverdueOrders();
+
+    const { rows } = await database.query<{
+      id: string;
+      abandoned_orders_count: number;
+    }>("SELECT id, abandoned_orders_count FROM customers ORDER BY id");
+    expect(rows).toEqual([
+      { id: "cust_001", abandoned_orders_count: 1 },
+      { id: "cust_002", abandoned_orders_count: 1 },
+    ]);
+  });
+});
