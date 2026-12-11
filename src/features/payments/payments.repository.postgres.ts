@@ -158,13 +158,16 @@ export const createPostgresPaymentsRepository = ({
     withTransaction(database, async (client) => {
       const succeeded = result.outcome === "succeeded";
 
-      const attempt = await client.query<{ order_id: string }>(
+      const attempt = await client.query<{
+        order_id: string;
+        amount_minor: number;
+      }>(
         `
           UPDATE payment_attempts
           SET status = $2, provider_reference = $3, failure_reason = $4,
             completed_at = current_timestamp, updated_at = current_timestamp
           WHERE id = $1 AND status = 'processing'
-          RETURNING order_id
+          RETURNING order_id, amount_minor
         `,
         [
           attemptId,
@@ -176,7 +179,12 @@ export const createPostgresPaymentsRepository = ({
       const orderId = attempt.rows[0]?.order_id;
 
       if (!orderId) {
-        return { answered: false, orderUpdated: false, emailId: null };
+        return {
+          answered: false,
+          orderUpdated: false,
+          emailId: null,
+          refundId: null,
+        };
       }
 
       // Only an order still waiting for this payment changes.
@@ -196,8 +204,48 @@ export const createPostgresPaymentsRepository = ({
 
       const orderUpdated = order.rowCount === 1;
 
-      if (!succeeded || !orderUpdated) {
-        return { answered: true, orderUpdated, emailId: null };
+      if (!succeeded) {
+        return { answered: true, orderUpdated, emailId: null, refundId: null };
+      }
+
+      if (!orderUpdated) {
+        // The money was taken for an order that expired meanwhile (the
+        // provider was down, and the charge was sent again later): it is
+        // given back. The order stays abandoned.
+        const expired = await client.query(
+          `
+            UPDATE orders
+            SET payment_status = 'refund_pending',
+              updated_at = current_timestamp
+            WHERE id = $1 AND status = 'abandoned'
+              AND payment_status = 'expired'
+          `,
+          [orderId],
+        );
+
+        if (expired.rowCount !== 1) {
+          return {
+            answered: true,
+            orderUpdated: false,
+            emailId: null,
+            refundId: null,
+          };
+        }
+
+        const refundId = randomUUID();
+
+        await insertPaymentAttempt(client, {
+          id: refundId,
+          orderId,
+          kind: "refund",
+          status: "requested",
+          amountMinor: attempt.rows[0]!.amount_minor,
+          failureReason: null,
+          createdAt: new Date(),
+          completedAt: null,
+        });
+
+        return { answered: true, orderUpdated: false, emailId: null, refundId };
       }
 
       await countCompletedOrder(client, orderId);
@@ -210,7 +258,7 @@ export const createPostgresPaymentsRepository = ({
         type: "order_confirmation",
       });
 
-      return { answered: true, orderUpdated, emailId };
+      return { answered: true, orderUpdated, emailId, refundId: null };
     }),
 
   completeRefund: (attemptId, result) =>

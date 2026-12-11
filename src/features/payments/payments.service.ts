@@ -2,6 +2,7 @@ import type { Logger } from "../../infrastructure/createLogger.js";
 import { PermanentJobError } from "../../infrastructure/queue/jobQueue.js";
 import type { EmailsProducer } from "../emails/emails.producer.js";
 import type { PaymentProvider } from "./paymentProvider.js";
+import type { PaymentsProducer } from "./payments.producer.js";
 import type {
   ClaimedAttempt,
   PaymentsRepository,
@@ -21,6 +22,8 @@ type Dependencies = {
   paymentsRepository: PaymentsRepository;
   paymentProvider: PaymentProvider;
   emailsProducer: EmailsProducer;
+  // Sends the refund of a charge that came after its order expired.
+  paymentsProducer: PaymentsProducer;
   logger: Logger;
 };
 
@@ -31,6 +34,7 @@ export const createPaymentsService = ({
   paymentsRepository,
   paymentProvider,
   emailsProducer,
+  paymentsProducer,
   logger,
 }: Dependencies): PaymentsService => {
   // Asks the provider, keeping the error of a try that got no answer, for
@@ -138,7 +142,7 @@ export const createPaymentsService = ({
       }),
     );
 
-    const { answered, orderUpdated, emailId } =
+    const { answered, orderUpdated, emailId, refundId } =
       await paymentsRepository.completeCharge(attempt.id, result);
 
     if (!answered) {
@@ -149,12 +153,19 @@ export const createPaymentsService = ({
 
     if (!orderUpdated) {
       // The order expired while the charge was on its way. A charge that
-      // went through is refunded (refunds come with a later change).
+      // went through is given back.
       logger.warn("Payment answered after the order stopped waiting", {
         attemptId,
         orderId: attempt.orderId,
         outcome: result.outcome,
+        ...(refundId && { refundId }),
       });
+
+      // Like the email below: if it can't be queued, the outbox relay
+      // queues it later.
+      if (refundId) {
+        await paymentsProducer.send(refundId);
+      }
 
       return;
     }

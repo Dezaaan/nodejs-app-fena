@@ -35,6 +35,8 @@ export type PaymentsRepository = {
   // false when the attempt already had its answer (its job ran twice);
   // `orderUpdated` is false when the order no longer waits for this
   // payment. `emailId` is the confirmation to send, when the order was paid.
+  // A charge that went through for an order that had expired is given
+  // back: `refundId` is the refund attempt saved for it, to queue.
   completeCharge(
     attemptId: string,
     result: ChargeResult,
@@ -42,6 +44,7 @@ export type PaymentsRepository = {
     answered: boolean;
     orderUpdated: boolean;
     emailId: string | null;
+    refundId: string | null;
   }>;
 
   // Records that the provider refunded, and marks the order's payment

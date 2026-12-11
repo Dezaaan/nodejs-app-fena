@@ -16,6 +16,7 @@ import type {
 } from "../../features/payments/paymentProvider.js";
 import type { EmailsProducer } from "../../features/emails/emails.producer.js";
 import { startPaymentsConsumer } from "../../features/payments/payments.consumer.js";
+import type { PaymentsProducer } from "../../features/payments/payments.producer.js";
 import {
   createPaymentsDeadLetterQueue,
   createPaymentsQueue,
@@ -72,6 +73,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups.length = 0;
   emailsProducer.send.mockClear();
+  paymentsProducer.send.mockClear();
   await clearQueues();
 });
 
@@ -178,6 +180,11 @@ const emailsProducer = {
   send: vi.fn<EmailsProducer["send"]>(async () => true),
 };
 
+// The refunds the payments asked for.
+const paymentsProducer = {
+  send: vi.fn<PaymentsProducer["send"]>(async () => true),
+};
+
 const serviceWith = (
   paymentProvider: PaymentProvider,
   logger: Logger = createTestLogger(),
@@ -186,6 +193,7 @@ const serviceWith = (
     paymentsRepository,
     paymentProvider,
     emailsProducer,
+    paymentsProducer,
     logger,
   });
 
