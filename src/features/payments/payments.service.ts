@@ -72,10 +72,8 @@ export const createPaymentsService = ({
       }),
     );
 
-    const { answered, orderUpdated } = await paymentsRepository.completeRefund(
-      attempt.id,
-      result,
-    );
+    const { answered, orderUpdated, emailId } =
+      await paymentsRepository.completeRefund(attempt.id, result);
 
     if (!answered) {
       logger.info("Payment attempt already answered", {
@@ -100,6 +98,12 @@ export const createPaymentsService = ({
       amountMinor: attempt.amountMinor,
       currency: attempt.currency,
     });
+
+    // As for the confirmation: only once committed, and if it can't be
+    // queued, the outbox relay queues it later.
+    if (emailId) {
+      await emailsProducer.send(emailId);
+    }
   };
 
   const process = async (attemptId: string): Promise<void> => {

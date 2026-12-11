@@ -115,6 +115,8 @@ export type Order = PricedOrder & {
   payments: PaymentAttempt[];
   // The email sent once it is paid; null until then.
   confirmationEmail: ConfirmationEmail | null;
+  // The email sent once it is refunded; null until then.
+  refundEmail: ConfirmationEmail | null;
 };
 
 export type ConfirmationEmail = {

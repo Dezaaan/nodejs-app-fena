@@ -48,11 +48,16 @@ export type PaymentsRepository = {
   // refunded (taking a completed order off its customer's completed
   // orders), in one transaction. `answered` is false when the attempt
   // already had its answer (its job ran twice); `orderUpdated` is false
-  // when the order wasn't waiting for this refund.
+  // when the order wasn't waiting for this refund. `emailId` is the refund
+  // confirmation to send, saved in the same transaction.
   completeRefund(
     attemptId: string,
     result: RefundResult,
-  ): Promise<{ answered: boolean; orderUpdated: boolean }>;
+  ): Promise<{
+    answered: boolean;
+    orderUpdated: boolean;
+    emailId: string | null;
+  }>;
 
   // No try got an answer: the attempt waits for the redrive job.
   markDead(attemptId: string, error: string): Promise<void>;

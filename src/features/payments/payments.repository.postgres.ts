@@ -227,7 +227,9 @@ export const createPostgresPaymentsRepository = ({
       );
       const orderId = attempt.rows[0]?.order_id;
 
-      if (!orderId) return { answered: false, orderUpdated: false };
+      if (!orderId) {
+        return { answered: false, orderUpdated: false, emailId: null };
+      }
 
       // The order keeps its status: it was completed (or abandoned, for a
       // charge that came too late), then refunded.
@@ -240,11 +242,21 @@ export const createPostgresPaymentsRepository = ({
         [orderId],
       );
 
-      const orderUpdated = order.rowCount === 1;
+      if (order.rowCount !== 1) {
+        return { answered: true, orderUpdated: false, emailId: null };
+      }
 
-      if (orderUpdated) await uncountRefundedOrder(client, orderId);
+      await uncountRefundedOrder(client, orderId);
 
-      return { answered: true, orderUpdated };
+      const emailId = randomUUID();
+
+      await insertEmail(client, {
+        id: emailId,
+        orderId,
+        type: "refund_confirmation",
+      });
+
+      return { answered: true, orderUpdated: true, emailId };
     }),
 
   markDead: async (attemptId, error) => {

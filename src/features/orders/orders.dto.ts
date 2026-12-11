@@ -73,6 +73,8 @@ export type OrderResponseDto = OrderQuoteResponseDto & {
   payments: PaymentAttemptDto[];
   // Null until the order is paid.
   confirmationEmail: ConfirmationEmailDto | null;
+  // Null until the order is refunded.
+  refundEmail: ConfirmationEmailDto | null;
   // Until when the customer may ask for a refund; null when it can't be
   // refunded (not paid, nothing charged, or refunded already).
   refundableUntil: string | null;
@@ -146,6 +148,10 @@ export const mapOrderToDto = (
   confirmationEmail: order.confirmationEmail && {
     status: order.confirmationEmail.status,
     sentAt: order.confirmationEmail.sentAt?.toISOString() ?? null,
+  },
+  refundEmail: order.refundEmail && {
+    status: order.refundEmail.status,
+    sentAt: order.refundEmail.sentAt?.toISOString() ?? null,
   },
   refundableUntil: refundableUntil(order, refundWindowMs),
 });
