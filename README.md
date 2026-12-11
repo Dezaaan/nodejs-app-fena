@@ -131,7 +131,7 @@ Customers order without logging in (customer authentication is outside this proj
 }
 ```
 
-`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. Placing it also asks for its payment, which is taken in the background (see [Payments](#payments)): the order comes back at once with `status: "pending"` and `paymentStatus: "processing"`, and waits 10 minutes (`expiresAt`) to be paid.
+`POST /orders/customer` (`{ "email": ... }`) checks the email before checkout and lists the customer's coupon codes to choose from. It doesn't say which are expired or used: the quote answers that, with the error code below. `POST /orders/quote` prices this without placing it, so the customer can review it first. `POST /orders` checks everything again and places it. Both answer with the items, discount, VAT and total, all in minor units of the customer's currency. Placing it also asks for its payment, which is taken in the background (see [Payments](#payments)): the order comes back at once with `status: "pending"` and `paymentStatus: "processing"`, and waits 10 minutes (`expiresAt`; `ORDER_EXPIRY_MINUTES`) to be paid.
 
 Each reason an order can't be placed has its own error code:
 
@@ -267,6 +267,7 @@ Files the app writes go through the `FileStorage` type in [src/infrastructure/st
 | `REDIS_URL`                     | Yes      |                 | Redis connection string, ending in a database number such as `/0`            |
 | `QUEUE_REDIS_URL`               | Yes      |                 | Redis for background jobs (a separate instance), ending in a database number |
 | `STORAGE_DIR`                   | No       | `storage/files` | Where files written by the app are stored; shared by every copy and worker   |
+| `ORDER_EXPIRY_MINUTES`          | No       | `10`            | How long a placed order waits for payment before it expires                  |
 | `PAYMENTS_WORKER_CONCURRENCY`   | No       | `10`            | Payments one payments worker process carries out at the same time            |
 | `PAYMENT_FAILURE_RATE`          | No       | `0.3`           | Share of charges the simulated provider declines, from 0 to 1                |
 | `PAYMENT_MIN_LATENCY_MS`        | No       | `3000`          | Shortest time the simulated provider takes to answer                         |

@@ -28,9 +28,6 @@ import type {
   PricedOrder,
 } from "./orders.types.js";
 
-// An unpaid order waits this long for payment, then expires.
-export const PAYMENT_WINDOW_MS = 10 * 60 * 1000;
-
 // PostgreSQL's code for a unique constraint violation.
 const UNIQUE_VIOLATION = "23505";
 
@@ -87,6 +84,8 @@ type Dependencies = {
   logger: Logger;
   // How long after paying a customer may ask for a refund.
   refundWindowMs: number;
+  // An unpaid order waits this long for payment, then expires.
+  paymentWindowMs: number;
   now?: () => Date;
 };
 
@@ -128,6 +127,7 @@ export const createOrdersService = ({
   emailsProducer,
   logger,
   refundWindowMs,
+  paymentWindowMs,
   now = () => new Date(),
 }: Dependencies): OrdersService => {
   // Reads what pricing needs; with `lock`, the products and the coupon stay
@@ -202,7 +202,7 @@ export const createOrdersService = ({
         const { priced, couponId } = await price(store, input, true);
         const createdAt = now();
         const id = randomUUID();
-        const expiresAt = new Date(createdAt.getTime() + PAYMENT_WINDOW_MS);
+        const expiresAt = new Date(createdAt.getTime() + paymentWindowMs);
 
         // A coupon may take off the whole price: there is nothing to
         // charge, so the order is paid as soon as it is placed.

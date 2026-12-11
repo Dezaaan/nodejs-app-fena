@@ -23,6 +23,8 @@ export type AppConfig = {
   orders: {
     // How long after paying a customer may ask for a refund.
     refundWindowMs: number;
+    // How long a placed order waits for payment before it expires.
+    paymentWindowMs: number;
   };
   payments: {
     workerConcurrency: number;
@@ -77,6 +79,7 @@ export const createConfig = (env: Env): AppConfig => ({
   },
   orders: {
     refundWindowMs: Math.round(env.REFUND_WINDOW_DAYS * 24 * 60 * 60 * 1000),
+    paymentWindowMs: Math.round(env.ORDER_EXPIRY_MINUTES * 60_000),
   },
   payments: {
     workerConcurrency: env.PAYMENTS_WORKER_CONCURRENCY,
