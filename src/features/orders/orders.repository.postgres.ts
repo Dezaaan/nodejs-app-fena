@@ -15,7 +15,11 @@ import {
 import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { ProductCategory } from "../products/products.types.js";
 import { countCompletedOrder } from "./customerOrderCounts.postgres.js";
-import type { OrdersRepository, OrdersStore } from "./orders.repository.js";
+import type {
+  ExpiredOrder,
+  OrdersRepository,
+  OrdersStore,
+} from "./orders.repository.js";
 import type {
   ConfirmationEmail,
   Country,
@@ -547,6 +551,48 @@ const createStore = (db: Queryable): OrdersStore => ({
   },
 });
 
+// Gives back what the orders took when they were placed: their units to
+// stock and their coupons to their customers.
+const releaseOrders = async (db: Queryable, orderIds: string[]) => {
+  // Locked in id order, as placing an order locks them, so the two wait for
+  // each other instead of deadlocking.
+  await db.query(
+    `
+      SELECT id
+      FROM products
+      WHERE id IN (
+        SELECT product_id FROM order_items WHERE order_id = ANY($1::uuid[])
+      )
+      ORDER BY id
+      FOR UPDATE
+    `,
+    [orderIds],
+  );
+  await db.query(
+    `
+      UPDATE products
+      SET in_stock = products.in_stock + returned.quantity,
+        updated_at = current_timestamp
+      FROM (
+        SELECT product_id, sum(quantity)::integer AS quantity
+        FROM order_items
+        WHERE order_id = ANY($1::uuid[])
+        GROUP BY product_id
+      ) AS returned
+      WHERE products.id = returned.product_id
+    `,
+    [orderIds],
+  );
+  await db.query(
+    `
+      UPDATE discount_coupons
+      SET used_by_order_id = NULL, updated_at = current_timestamp
+      WHERE used_by_order_id = ANY($1::uuid[])
+    `,
+    [orderIds],
+  );
+};
+
 type Dependencies = {
   database: Database;
 };
@@ -557,4 +603,48 @@ export const createPostgresOrdersRepository = ({
   ...createStore(database),
   transaction: (work) =>
     withTransaction(database, (client) => work(createStore(client))),
+
+  expireOverdue: ({ graceMs, limit }) =>
+    withTransaction(database, async (client) => {
+      // The order's row is locked first: a payment answered at the same
+      // time waits, then finds the order no longer waiting for it.
+      const result = await client.query<{ id: string; customer_id: string }>(
+        `
+          WITH overdue AS (
+            SELECT id
+            FROM orders
+            WHERE status = 'pending'
+              AND expires_at <= current_timestamp
+              AND (
+                payment_status <> 'processing'
+                OR expires_at <= current_timestamp
+                  - $1 * interval '1 millisecond'
+              )
+            ORDER BY expires_at
+            LIMIT $2
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE orders
+          SET status = 'abandoned', payment_status = 'expired',
+            updated_at = current_timestamp
+          FROM overdue
+          WHERE orders.id = overdue.id
+          RETURNING orders.id, orders.customer_id
+        `,
+        [graceMs, limit],
+      );
+      const expired = result.rows.map((row): ExpiredOrder => ({
+        id: row.id,
+        customerId: row.customer_id,
+      }));
+
+      if (expired.length > 0) {
+        await releaseOrders(
+          client,
+          expired.map((order) => order.id),
+        );
+      }
+
+      return expired;
+    }),
 });

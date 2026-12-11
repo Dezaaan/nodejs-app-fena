@@ -75,7 +75,23 @@ export type OrdersStore = {
   listOrders(query: OrdersListQuery): Promise<OrdersPage>;
 };
 
+export type ExpiredOrder = {
+  id: string;
+  customerId: string;
+};
+
 export type OrdersRepository = OrdersStore & {
   // Runs `work` in one transaction; the store it gets queries inside it.
   transaction<T>(work: (store: OrdersStore) => Promise<T>): Promise<T>;
+
+  // Expires up to `limit` orders still waiting for payment after their
+  // expiresAt, oldest first, in one transaction: each is abandoned, its
+  // payment expired, and its stock and coupon given back. An order whose
+  // payment is being processed gets `graceMs` more, as its answer may be
+  // on its way. Orders another transaction holds are skipped, so several
+  // workers can run this at once; they are expired next time.
+  expireOverdue(options: {
+    graceMs: number;
+    limit: number;
+  }): Promise<ExpiredOrder[]>;
 };

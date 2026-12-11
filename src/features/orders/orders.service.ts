@@ -28,6 +28,16 @@ import type {
   PricedOrder,
 } from "./orders.types.js";
 
+// How much longer an order whose payment is being processed waits after
+// its expiresAt: the provider's answer may be on its way. After that it
+// expires anyway, and a charge that still goes through is refunded.
+export const EXPIRY_GRACE_MS = 2 * 60 * 1000;
+
+// Orders expired per transaction, and the most transactions in one run;
+// any left over are expired on the next run.
+const EXPIRY_BATCH_SIZE = 100;
+const EXPIRY_MAX_BATCHES = 10;
+
 // PostgreSQL's code for a unique constraint violation.
 const UNIQUE_VIOLATION = "23505";
 
@@ -75,6 +85,11 @@ export type OrdersService = {
 
   // Every customer's orders, newest first, one page at a time.
   listOrders(query: OrdersListQuery): Promise<OrdersPage>;
+
+  // Expires the orders still waiting for payment after their time, giving
+  // back their stock and coupons. Run by the maintenance worker; answers
+  // with how many expired.
+  expireOverdueOrders(): Promise<number>;
 };
 
 type Dependencies = {
@@ -352,6 +367,30 @@ export const createOrdersService = ({
     return getOrder(orderId);
   };
 
+  const expireOverdueOrders = async (): Promise<number> => {
+    let total = 0;
+
+    for (let batch = 0; batch < EXPIRY_MAX_BATCHES; batch += 1) {
+      const expired = await ordersRepository.expireOverdue({
+        graceMs: EXPIRY_GRACE_MS,
+        limit: EXPIRY_BATCH_SIZE,
+      });
+
+      for (const order of expired) {
+        logger.info("Order expired", {
+          orderId: order.id,
+          customerId: order.customerId,
+        });
+      }
+
+      total += expired.length;
+
+      if (expired.length < EXPIRY_BATCH_SIZE) break;
+    }
+
+    return total;
+  };
+
   const findCustomer = async (email: string): Promise<CustomerWithCoupons> => {
     const customer = await ordersRepository.findCustomerByEmail(email);
 
@@ -374,5 +413,6 @@ export const createOrdersService = ({
     retryPayment,
     requestRefund,
     listOrders: (query) => ordersRepository.listOrders(query),
+    expireOverdueOrders,
   };
 };
