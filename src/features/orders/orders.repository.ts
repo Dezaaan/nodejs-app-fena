@@ -86,9 +86,9 @@ export type OrdersRepository = OrdersStore & {
 
   // Expires up to `limit` orders still waiting for payment after their
   // expiresAt, oldest first, in one transaction: each is abandoned, its
-  // payment expired, and its stock and coupon given back. An order whose
-  // payment is being processed gets `graceMs` more, as its answer may be
-  // on its way. Orders another transaction holds are skipped, so several
+  // payment expired, its stock and coupon given back, and its customer's
+  // abandoned orders counted. An order whose payment is being processed
+  // gets `graceMs` more, as its answer may be on its way. Orders another transaction holds are skipped, so several
   // workers can run this at once; they are expired next time.
   expireOverdue(options: {
     graceMs: number;

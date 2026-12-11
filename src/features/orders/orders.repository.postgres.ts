@@ -14,7 +14,10 @@ import {
 } from "../payments/payments.repository.postgres.js";
 import type { PaymentAttempt } from "../payments/payments.types.js";
 import type { ProductCategory } from "../products/products.types.js";
-import { countCompletedOrder } from "./customerOrderCounts.postgres.js";
+import {
+  countAbandonedOrders,
+  countCompletedOrder,
+} from "./customerOrderCounts.postgres.js";
 import type {
   ExpiredOrder,
   OrdersRepository,
@@ -639,10 +642,10 @@ export const createPostgresOrdersRepository = ({
       }));
 
       if (expired.length > 0) {
-        await releaseOrders(
-          client,
-          expired.map((order) => order.id),
-        );
+        const orderIds = expired.map((order) => order.id);
+
+        await releaseOrders(client, orderIds);
+        await countAbandonedOrders(client, orderIds);
       }
 
       return expired;
