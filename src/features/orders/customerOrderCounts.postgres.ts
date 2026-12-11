@@ -21,3 +21,26 @@ export const countCompletedOrder = async (
     [orderId],
   );
 };
+
+// A completed order was refunded: it no longer counts among its customer's
+// completed orders. An abandoned order refunded (a charge that came after
+// it expired) was never counted. Never below 0, for counts that came from
+// the existing system.
+export const uncountRefundedOrder = async (
+  db: Queryable,
+  orderId: string,
+): Promise<void> => {
+  await db.query(
+    `
+      UPDATE customers
+      SET completed_orders_count = greatest(
+          customers.completed_orders_count - 1, 0
+        ),
+        updated_at = current_timestamp
+      FROM orders
+      WHERE orders.id = $1 AND orders.status = 'completed'
+        AND customers.id = orders.customer_id
+    `,
+    [orderId],
+  );
+};

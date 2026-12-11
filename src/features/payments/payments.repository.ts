@@ -45,7 +45,8 @@ export type PaymentsRepository = {
   }>;
 
   // Records that the provider refunded, and marks the order's payment
-  // refunded, in one transaction. `answered` is false when the attempt
+  // refunded (taking a completed order off its customer's completed
+  // orders), in one transaction. `answered` is false when the attempt
   // already had its answer (its job ran twice); `orderUpdated` is false
   // when the order wasn't waiting for this refund.
   completeRefund(

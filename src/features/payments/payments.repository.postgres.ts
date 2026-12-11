@@ -6,7 +6,10 @@ import type {
 } from "../../infrastructure/database/database.types.js";
 import { withTransaction } from "../../infrastructure/database/withTransaction.js";
 import { insertEmail } from "../emails/emails.repository.postgres.js";
-import { countCompletedOrder } from "../orders/customerOrderCounts.postgres.js";
+import {
+  countCompletedOrder,
+  uncountRefundedOrder,
+} from "../orders/customerOrderCounts.postgres.js";
 import type { Currency } from "../orders/orders.types.js";
 import type { PaymentsRepository } from "./payments.repository.js";
 import type {
@@ -237,7 +240,11 @@ export const createPostgresPaymentsRepository = ({
         [orderId],
       );
 
-      return { answered: true, orderUpdated: order.rowCount === 1 };
+      const orderUpdated = order.rowCount === 1;
+
+      if (orderUpdated) await uncountRefundedOrder(client, orderId);
+
+      return { answered: true, orderUpdated };
     }),
 
   markDead: async (attemptId, error) => {
