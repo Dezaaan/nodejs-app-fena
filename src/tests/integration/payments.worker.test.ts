@@ -522,6 +522,42 @@ describe("refunds", () => {
     expect(provider.refund).toHaveBeenCalledTimes(1);
   });
 
+  it("takes the order off its customer's completed orders", async () => {
+    await database.query(
+      "UPDATE customers SET completed_orders_count = 3 WHERE id = 'cust_001'",
+    );
+    const { refundId } = await paidOrderWithRefund();
+
+    await serviceWith(refunding()).process(refundId);
+    await serviceWith(refunding()).process(refundId);
+
+    expect(await completedOrdersCount()).toBe(2);
+  });
+
+  it("leaves the count of an abandoned order's customer, never counted", async () => {
+    await database.query(
+      "UPDATE customers SET completed_orders_count = 3 WHERE id = 'cust_001'",
+    );
+    const { orderId, refundId } = await paidOrderWithRefund();
+    await database.query(
+      "UPDATE orders SET status = 'abandoned' WHERE id = $1",
+      [orderId],
+    );
+
+    await serviceWith(refunding()).process(refundId);
+
+    expect((await orderRow(orderId)).payment_status).toBe("refunded");
+    expect(await completedOrdersCount()).toBe(3);
+  });
+
+  it("never takes the count below 0", async () => {
+    const { refundId } = await paidOrderWithRefund();
+
+    await serviceWith(refunding()).process(refundId);
+
+    expect(await completedOrdersCount()).toBe(0);
+  });
+
   it("fails for good a refund of an order that was never charged", async () => {
     const { orderId } = await orderWithCharge({
       status: "completed",
