@@ -10,6 +10,7 @@
     "db:migrate:test": "node --env-file=.env.test ./node_modules/node-pg-migrate/bin/node-pg-migrate up -m database/migrations",
     "db:rollback": "node-pg-migrate --envPath=.env down -m database/migrations",
     "db:seed": "tsx src/scripts/seed.ts",
+    "db:seed:shop": "tsx src/scripts/seedShop.ts",
     "dev": "npm run services:up && npm run db:migrate && npm run db:seed && concurrently --names api,payments,emails --prefix-colors cyan,magenta,yellow \"npm:dev:api\" \"npm:dev:payments\" \"npm:dev:emails\"",
     "dev:api": "tsx watch src/index.ts",
     "dev:worker": "tsx watch src/worker.ts",
@@ -37,7 +38,10 @@
     "services:down": "docker compose --profile scaling down",
     "services:logs": "docker compose --profile scaling logs -f --tail 100",
     "scaling:up": "docker compose --profile scaling up -d --build --wait --scale api=4",
-    "scaling:down": "docker compose --profile scaling stop api nginx"
+    "scaling:down": "docker compose --profile scaling stop api nginx",
+    "production:up": "node scripts/production-env.mjs && docker compose -f docker-compose.production.yml up -d --build --wait",
+    "production:down": "docker compose -f docker-compose.production.yml down",
+    "production:logs": "docker compose -f docker-compose.production.yml logs -f --tail 100"
   },
   "dependencies": {
     "argon2": "^0.45.2",
