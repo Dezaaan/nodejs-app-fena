@@ -467,6 +467,18 @@ const generateOrders = (
           created_at: new Date(refundedAt),
           updated_at: new Date(refundedAt + 4_000),
         });
+        result.emails.push({
+          id: randomUUID(),
+          order_id: orderId,
+          type: "refund_confirmation",
+          status: "sent",
+          attempts: 1,
+          last_error: null,
+          dead_at: null,
+          sent_at: new Date(refundedAt + 10_000),
+          created_at: new Date(refundedAt + 4_000),
+          updated_at: new Date(refundedAt + 10_000),
+        });
       } else {
         customer.completedOrders += 1;
       }
