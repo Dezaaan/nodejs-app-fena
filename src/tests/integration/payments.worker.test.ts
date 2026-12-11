@@ -401,3 +401,146 @@ describe("payments service", () => {
     );
   });
 });
+
+describe("refunds", () => {
+  // A paid order whose customer asked for a refund, as the API leaves it.
+  const paidOrderWithRefund = async () => {
+    const { orderId, attemptId: chargeId } = await orderWithCharge({
+      status: "completed",
+      paymentStatus: "refund_pending",
+    });
+    await database.query(
+      `UPDATE payment_attempts
+       SET status = 'succeeded', provider_reference = 'ch_123',
+         completed_at = now()
+       WHERE id = $1`,
+      [chargeId],
+    );
+    const refundId = randomUUID();
+    await database.query(
+      `
+        INSERT INTO payment_attempts (id, order_id, kind, amount_minor)
+        VALUES ($1, $2, 'refund', 1200)
+      `,
+      [refundId, orderId],
+    );
+
+    return { orderId, refundId };
+  };
+
+  // Refunds every time, or throws each Error in turn first.
+  const refunding = (...errors: Error[]) => {
+    const provider = providerAnswering(SUCCEEDED);
+    const refund = vi.fn<PaymentProvider["refund"]>(async () => {
+      const error = errors.shift();
+      if (error) throw error;
+      return { reference: "re_456" };
+    });
+    return { ...provider, refund };
+  };
+
+  const refundRow = async (attemptId: string) =>
+    (
+      await database.query<{
+        status: string;
+        attempts: number;
+        provider_reference: string | null;
+        completed_at: Date | null;
+      }>(
+        `SELECT status, attempts, provider_reference, completed_at
+         FROM payment_attempts WHERE id = $1`,
+        [attemptId],
+      )
+    ).rows[0]!;
+
+  it("gives back the order's charge, and marks the order refunded", async () => {
+    const provider = refunding();
+    const queue = startWorker(provider);
+    const { orderId, refundId } = await paidOrderWithRefund();
+
+    await queue.add(refundId, { attemptId: refundId });
+
+    await waitFor(async () => {
+      expect((await refundRow(refundId)).status).toBe("succeeded");
+    });
+    expect(await refundRow(refundId)).toMatchObject({
+      attempts: 1,
+      provider_reference: "re_456",
+      completed_at: expect.any(Date),
+    });
+    expect(await orderRow(orderId)).toEqual({
+      status: "completed",
+      payment_status: "refunded",
+    });
+    expect(provider.refund).toHaveBeenCalledWith({
+      idempotencyKey: refundId,
+      chargeReference: "ch_123",
+      amountMinor: 1200,
+      currency: "GBP",
+    });
+    expect(provider.charge).not.toHaveBeenCalled();
+  });
+
+  it("asks again with the same key when the provider gives no answer", async () => {
+    const provider = refunding(new Error("Provider timed out"));
+    const queue = startWorker(provider);
+    const { orderId, refundId } = await paidOrderWithRefund();
+
+    await queue.add(refundId, { attemptId: refundId });
+
+    await waitFor(async () => {
+      expect((await orderRow(orderId)).payment_status).toBe("refunded");
+    });
+    expect(
+      provider.refund.mock.calls.map(([request]) => request.idempotencyKey),
+    ).toEqual([refundId, refundId]);
+  });
+
+  it("marks the refund dead after the last try, the order still waiting", async () => {
+    const queue = startWorker(
+      refunding(...Array.from({ length: 3 }, () => new Error("Down"))),
+    );
+    const { orderId, refundId } = await paidOrderWithRefund();
+
+    await queue.add(refundId, { attemptId: refundId });
+
+    await waitFor(async () => {
+      expect(await deadLetters.getJob(refundId)).toBeDefined();
+    });
+    expect((await refundRow(refundId)).status).toBe("dead");
+    expect((await orderRow(orderId)).payment_status).toBe("refund_pending");
+  });
+
+  it("refunds once when the job runs twice", async () => {
+    const provider = refunding();
+    const service = serviceWith(provider);
+    const { refundId } = await paidOrderWithRefund();
+
+    await service.process(refundId);
+    await service.process(refundId);
+
+    expect(provider.refund).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails for good a refund of an order that was never charged", async () => {
+    const { orderId } = await orderWithCharge({
+      status: "completed",
+      paymentStatus: "refund_pending",
+    });
+    const refundId = randomUUID();
+    await database.query(
+      `UPDATE payment_attempts SET status = 'failed', failure_reason = 'x',
+         completed_at = now() WHERE order_id = $1`,
+      [orderId],
+    );
+    await database.query(
+      `INSERT INTO payment_attempts (id, order_id, kind, amount_minor)
+       VALUES ($1, $2, 'refund', 1200)`,
+      [refundId, orderId],
+    );
+
+    await expect(
+      serviceWith(refunding()).process(refundId),
+    ).rejects.toBeInstanceOf(PermanentJobError);
+  });
+});
