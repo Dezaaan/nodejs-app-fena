@@ -64,4 +64,19 @@ describe("maintenance tasks", () => {
 
     expect(work.relayEmails).toHaveBeenCalledOnce();
   });
+
+  it("sends dead payments and dead emails again every minute", async () => {
+    const { tasks, work, run } = createTasks();
+
+    await run("redrive-payments");
+    await run("redrive-emails");
+
+    expect(work.redrivePayments).toHaveBeenCalledOnce();
+    expect(work.redriveEmails).toHaveBeenCalledOnce();
+    expect(
+      tasks
+        .filter((task) => task.name.startsWith("redrive-"))
+        .map((task) => task.everyMs),
+    ).toEqual([60_000, 60_000]);
+  });
 });
